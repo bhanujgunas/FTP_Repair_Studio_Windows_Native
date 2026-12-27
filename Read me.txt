@@ -1,0 +1,56 @@
+FTP Repair Studio for Windows 10 and 11 (64-bit Intel or AMD)
+
+1. Extract the entire ZIP. Keep the app folder beside START.cmd.
+2. Put MP4, MOV or M4V files directly in input (up to 1 GB each).
+   Double-click START.cmd. If setup is needed, press Y to install the
+   listed components. The first installation requires internet access.
+3. Repair starts automatically. To add more while running, use Browse.
+   Use Open exports to find completed files. Keep originals as backups.
+4. Leave the command window open during repairs. Press Ctrl+C to stop.
+   It shows each file's progress, elapsed minutes and seconds, current
+   stage, final decode result and queue totals. Queue totals include
+   previous jobs still in the list. Progress is not a recovery score.
+
+The app runs locally at http://127.0.0.1:8766. A supported GPU is optional.
+If startup reports a missing MSYS2 installation, install it from
+https://www.msys2.org/ at C:\msys64 and run START.cmd again.
+
+For the architecture, data model, and workflow diagrams, open
+docs\ARCHITECTURE.md.
+
+For command-line, Google Colab, Linux VM, persistent output, and GPU guidance,
+open docs\HEADLESS.md. Use run.sh on Colab or HEADLESS_REPAIR.cmd on Windows.
+
+This tool repairs supported FTP ASCII transfer damage in H.264 and HEVC
+videos. Decoded percentages show frame coverage. Review the picture before
+relying on any repair. Exact recovery is not guaranteed.
+
+The browser shows a queue ETA and completed/total count while work is running.
+The command window shows the same estimate with a live tqdm-style progress bar.
+The estimate starts as "calculating" and improves after completed jobs provide
+timing data. It includes retries and waiting files.
+
+The Queue folder is created next to START.cmd. Extract to a writable folder.
+Uploaded copies are in Queue\<job ID>\input. Working files and reports are
+in Queue\<job ID>\output. Finished exports are in Queue\Exports.
+When sharing, omit Queue, Reports and all input files to protect privacy.
+Clear queue & cache removes working files and keeps the Exports folder.
+
+START.cmd scans input once per launch. Finish copying files first. Files with
+the same name, size and modification time are skipped while in queue history.
+Clear or remove a job and its original will be imported on the next launch
+if still in input. Move finished originals out of input to avoid this.
+
+Default is Deep, Dual GPU Accuracy, 10 threads. Set acceleration and click
+Save for waiting files & future starts. Active and interrupted attempts keep
+their configuration. Retry deep uses the saved acceleration. Uncheck Retry
+other accelerators if CPU only must stay on CPU. Failed attempts may use
+additional disk space. A successful decode with visual warnings stays in
+Needs review. Hardware-specific steps may fall back internally.
+
+Click a status to filter, or All to reset. Continue or remove paused jobs
+to finish. Wait for Queue reports ready before closing. Reports includes
+timestamped folders for the whole queue, including retained history.
+HTML has clickable filters, Excel has column filters, PDF is printable.
+PDF generation uses installed Microsoft Edge or Chrome. If unavailable,
+open the HTML report and print to PDF. Reports survive queue cleanup.

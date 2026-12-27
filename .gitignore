@@ -1,0 +1,20 @@
+# User media and local queue state
+input/*
+!input/.gitkeep
+Queue/*
+!Queue/.gitkeep
+Reports/
+
+# Runtime output and local settings
+*.log
+*.tmp
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local verification artifacts
+headless-check-*/
+verify-*/
+
+# Packaged share archives can contain a distributable copy of the app
+*.zip
