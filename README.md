@@ -1,0 +1,40 @@
+# FTP Repair Studio
+
+FTP Repair Studio repairs supported FTP ASCII transfer damage in H.264 and HEVC videos. It runs locally on Windows and also includes a headless runner for Linux, virtual machines, and Google Colab.
+
+## Windows quick start
+
+1. Put `.mp4`, `.mov`, or `.m4v` files in `input`.
+2. Run `START.cmd`.
+3. Open <http://127.0.0.1:8766> if the browser does not open automatically.
+
+The command window shows live progress, queue totals, elapsed time, and an ETA. Finished files are written to `Queue/Exports` and the browser provides queue filtering and reports.
+
+## Headless and Colab
+
+For a folder-to-folder run without the web UI:
+
+```bash
+bash run.sh
+```
+
+The script asks for full input and output paths. On Windows, use `HEADLESS_REPAIR.cmd` instead. The headless runner persists queue state, resumes checkpoints, retries compatible accelerators, and writes HTML, CSV, JSON, Excel, PDF, and log files in the output folder. See [`docs/HEADLESS.md`](docs/HEADLESS.md).
+
+## Reports and recovery percentage
+
+Reports include per-file status, decoded frame coverage, warnings, selected acceleration, elapsed time, and recovery percentage. Recovery percentage is a coverage/validation indicator, not a guarantee that every damaged byte or visual artifact was restored. Always review repaired video before discarding the original.
+
+## Hardware
+
+CPU-only mode works everywhere. CUDA and OpenCL acceleration are optional. A stronger NVIDIA GPU can speed candidate scoring, but the workload remains constrained by video size, memory, codec support, and the repair search complexity. Automatic fallback keeps a job running when a selected accelerator is unavailable.
+
+## Data and privacy
+
+Processing is local. Originals remain in `input`; working data and reports are stored under the selected queue/output folder. The repository intentionally excludes videos, queue contents, reports, caches, and archives through `.gitignore`.
+
+## Documentation
+
+- [`docs/HEADLESS.md`](docs/HEADLESS.md) — CLI, Colab, persistent output, and GPU guidance
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — system model and workflow diagrams
+- [`Read me.txt`](Read%20me.txt) — Windows user guide
+
