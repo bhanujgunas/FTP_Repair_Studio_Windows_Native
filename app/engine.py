@@ -498,7 +498,13 @@ def repair_nal(dec,ctx,data,missing,idx,prev,mode,workers,scene_hint,progress=No
         # An IDR has no prior pictures: its independent score is already exact.
         if idr:return ranked
         ranked=sorted({x[-1]:x for x in ranked}.values(),key=lambda x:(x[5],x[0]))
-        limit=20 if accurate else (14 if deep else 6)
+        # Accuracy mode keeps a larger shortlist by default.  A strict
+        # leader-first validation can safely collapse that shortlist when one
+        # candidate is overwhelmingly better than the alternatives.
+        default_limit=20 if accurate else (14 if deep else 6)
+        try:configured_limit=max(1,int(os.environ.get("REPAIR_REPLAY_LIMIT",default_limit)))
+        except ValueError:configured_limit=default_limit
+        limit=min(default_limit,configured_limit)
         clean=[r for r in ranked if r[5]==0 and r[0]<1e8]
         seeds=(clean if clean else ranked)
         keys=[]
@@ -513,16 +519,23 @@ def repair_nal(dec,ctx,data,missing,idx,prev,mode,workers,scene_hint,progress=No
         if not keys:return []
         # A full replay can decode hundreds of reference pictures per key.
         # Verify the leader first when syntax, spatial scores and row tests agree.
-        if distributor and not accurate and len(keys)>1 and len(ranked)>1:
+        if distributor and len(keys)>1 and len(ranked)>1:
             leader=ranked[0]
             gap=ranked[1][0]-leader[0]
-            if (leader[5]==0 and leader[0]<16 and gap>max(12,leader[0]*3)
+            # The accurate thresholds are deliberately stricter.  We only
+            # skip the remaining replay candidates after the leader itself
+            # passes a complete temporal replay and has a large score margin.
+            margin=max(20,leader[0]*5) if accurate else max(12,leader[0]*3)
+            score_cap=8 if accurate else 16
+            if (leader[5]==0 and leader[0]<score_cap and gap>margin
                     and leader[6]<0 and leader[6]==leader[7] and keys[0]==leader[-1]):
                 first=evaluate_many(dec,ctx,keys[:1],data,prev,scene,idx,workers,replay=True)
                 tried+=1
                 seen.add(keys[0])
                 q=first[0]
-                if q[5]==0 and q[4]<1 and q[0]<=threshold and q[6]==q[7]:
+                replay_cap=threshold*.35 if accurate else threshold
+                noise_cap=.5 if accurate else 1
+                if q[5]==0 and q[4]<noise_cap and q[0]<=replay_cap and q[6]==q[7]:
                     return first
                 keys=keys[1:]
             else:first=[]

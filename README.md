@@ -27,6 +27,8 @@ The script asks for full input and output paths. On Windows, use `HEADLESS_REPAI
 
 Reports include per-file status, decoded frame coverage, warnings, selected acceleration, elapsed time, and recovery percentage. Recovery percentage is a coverage/validation indicator, not a guarantee that every damaged byte or visual artifact was restored. Always review repaired video before discarding the original.
 
+Deep distributed mode uses conservative leader-first replay reduction. It validates a clearly dominant candidate before skipping redundant reference replays. Native decoder snapshots are not assumed because libde265 does not expose a safe snapshot/restore API.
+
 ## Hardware
 
 CPU-only mode works everywhere. CUDA and OpenCL acceleration are optional. A stronger NVIDIA GPU can speed candidate scoring, but the workload remains constrained by video size, memory, codec support, and the repair search complexity. Automatic fallback keeps a job running when a selected accelerator is unavailable.

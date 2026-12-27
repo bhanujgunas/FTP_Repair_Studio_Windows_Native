@@ -81,6 +81,8 @@ A high-powered NVIDIA GPU can accelerate candidate scoring in `distributed` and 
 
 The Windows build uses the installed NVIDIA driver and CUDA runtime. Linux support uses the CUDA driver library and NVRTC when they are discoverable as `libcuda.so.1` and `libnvrtc.so`. Intel OpenCL is optional. If a device cannot be initialized, the same job continues with the available device or CPU and records the fallback in the report.
 
+Deep distributed replay uses a conservative leader-first optimization. When one candidate has a large score margin, the engine fully replays that candidate and skips the remaining shortlist only if syntax, temporal continuity, noise, and coherence checks all pass. `REPAIR_REPLAY_LIMIT` can lower the maximum replay shortlist for controlled experiments. The native libde265 API does not expose serializable decoder-state snapshots, so the engine does not fake snapshots by dropping reference pictures, which could reduce recovery accuracy.
+
 Colab GPU runtimes such as T4, L4, A100, and similar NVIDIA environments can help when the CUDA driver is exposed to the notebook. A GPU that is visible to `nvidia-smi` but lacks the driver API or NVRTC library will fall back to CPU scoring. GPU performance does not guarantee a proportional total speedup because native frame decoding and reference replay remain CPU-heavy.
 
 Use `distributed-accurate` when recovery quality is the priority. Use `distributed` for a faster search with a smaller replay shortlist. Use `cpu` when reproducibility or a GPU-free VM is more important than speed.
