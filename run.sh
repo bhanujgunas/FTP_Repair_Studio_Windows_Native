@@ -21,7 +21,10 @@ install_linux_dependencies() {
     apt_prefix=(sudo)
   fi
   echo "Installing or checking FFmpeg and native decoder libraries..."
-  "${apt_prefix[@]}" apt-get update -qq
+  # Colab images may contain an optional r2u source entry that emits a
+  # harmless source-index warning. Continue because binary package indexes
+  # are still usable.
+  "${apt_prefix[@]}" apt-get update -qq || true
   "${apt_prefix[@]}" apt-get install -y -qq ffmpeg libde265-0 libde265-dev ocl-icd-libopencl1 >/dev/null
 }
 

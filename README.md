@@ -4,13 +4,16 @@ FTP Repair Studio repairs supported FTP ASCII transfer damage in H.264 and HEVC 
 
 ## Windows quick start
 
-1. Put `.mp4`, `.mov`, or `.m4v` files in `input`.
-2. Run `START.cmd`.
-3. Open <http://127.0.0.1:8766> if the browser does not open automatically.
+1. Run `install.bat` once to install MSYS2, native Python, FFmpeg, and HEVC support.
+2. Put `.mp4`, `.mov`, or `.m4v` files in `input`.
+3. Run `START.cmd`.
+4. Open <http://127.0.0.1:8766> if the browser does not open automatically.
 
 The command window shows live progress, queue totals, elapsed time, and an ETA. Finished files are written to `Queue/Exports` and the browser provides queue filtering and reports.
 
 ## Headless and Colab
+
+On Linux or Google Colab, run `bash install.sh` once before the launcher. It installs the required system libraries and NumPy, tolerates the optional r2u source warning found in some Colab images, and validates the Python files.
 
 For a folder-to-folder run without the web UI:
 

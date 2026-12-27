@@ -18,6 +18,16 @@ HEADLESS_REPAIR.cmd "D:\\Videos\\input" "D:\\Videos\\repaired" --no-playback --n
 
 ## Google Colab or Linux VM
 
+Install dependencies once:
+
+```bash
+bash install.sh
+```
+
+The installer checks FFmpeg, libde265, the OpenCL loader, NumPy, and (when exposed) the NVIDIA driver. It ignores the harmless r2u source-index warning present in some Colab images.
+
+Then run:
+
 Copy the project into the notebook or VM, then run:
 
 ```bash
