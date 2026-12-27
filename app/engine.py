@@ -8,7 +8,7 @@ No claim of exact original identity is made without an original checksum.
 from __future__ import annotations
 import argparse, ctypes as C, ctypes.util, hashlib, itertools, json, math, os
 from pathlib import Path
-import re, shutil, struct, subprocess, sys, time, traceback
+import re, shutil, struct, subprocess, sys, sysconfig, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from heapq import nsmallest
@@ -206,9 +206,36 @@ def load_library(name):
                 try:return C.CDLL(str(path))
                 except OSError:continue
         raise RepairError(f"Could not load native {name} DLL from {base}. Run START.cmd.")
-    lib=ctypes.util.find_library(name)
-    if not lib:raise RepairError(f"Native {name} library is missing.")
-    return C.CDLL(lib)
+    candidates=[]
+    found=ctypes.util.find_library(name)
+    if found:candidates.append(found)
+    # Some minimal Linux images (including managed notebooks) install the
+    # runtime .so but do not refresh/ship ldconfig metadata. Check the normal
+    # multiarch paths and an explicit override before declaring it missing.
+    dirs=[]
+    override=os.environ.get("FTP_REPAIR_LIB_DIR")
+    if override:dirs.extend(Path(p) for p in override.split(os.pathsep) if p)
+    dirs.extend(Path(p) for p in os.environ.get("LD_LIBRARY_PATH","").split(os.pathsep) if p)
+    multiarch=sysconfig.get_config_var("MULTIARCH")
+    for root in (Path("/lib"),Path("/usr/lib"),Path("/lib64"),Path("/usr/lib64"),Path("/usr/local/lib")):
+        if root.is_dir():
+            dirs.append(root)
+            if multiarch:
+                dirs.append(root/multiarch)
+            dirs.extend(p for p in root.glob("*linux-gnu") if p.is_dir())
+    seen=set()
+    for directory in dirs:
+        try:matches=sorted(directory.glob(f"lib{name}.so*"),reverse=True)
+        except OSError:continue
+        for path in matches:
+            if str(path) not in seen:
+                seen.add(str(path));candidates.append(str(path))
+    last_error=None
+    for candidate in candidates:
+        try:return C.CDLL(candidate)
+        except OSError as exc:last_error=exc
+    detail=f" ({last_error})" if last_error else ""
+    raise RepairError(f"Native {name} library is missing or not loadable{detail}. Install libde265-0, run ldconfig, or set FTP_REPAIR_LIB_DIR.")
 
 class HEVC:
     def __init__(self,params=None):

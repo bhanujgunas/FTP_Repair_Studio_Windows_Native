@@ -34,6 +34,8 @@ python3 performance_test/benchmark.py --setup
 python3 performance_test/benchmark.py
 ```
 
+`install.sh` and `benchmark.py --setup` both verify that Python can actually load native `libde265`, in addition to checking FFmpeg. The optional r2u `Sources` warning from `apt-get update` is harmless when the package install succeeds; the native decoder check is the definitive test. If it reports the library missing, rerun `bash install.sh`, then rerun `python3 performance_test/benchmark.py --setup` before starting a benchmark.
+
 For a custom path, quote paths that contain spaces:
 
 ```bash

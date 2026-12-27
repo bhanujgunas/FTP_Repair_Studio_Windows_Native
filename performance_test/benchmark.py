@@ -64,6 +64,17 @@ def setup_check() -> int:
     except (OSError, subprocess.CalledProcessError) as exc:
         print(f"Engine:   check failed ({exc})")
         ok = False
+    try:
+        sys.path.insert(0, str(ROOT / "app"))
+        import engine
+        engine.load_library("de265")
+        print("HEVC:     native libde265 loaded")
+    except Exception as exc:
+        print(f"HEVC:     native libde265 unavailable ({exc})")
+        ok = False
+    finally:
+        if sys.path and sys.path[0] == str(ROOT / "app"):
+            sys.path.pop(0)
     print("TPU:      unsupported by this repair engine (reported as unavailable, never emulated)")
     print("Setup:    " + ("ready" if ok else "incomplete; follow README.md setup steps"))
     return 0 if ok else 2
@@ -140,7 +151,8 @@ def run_one(label: str, backend: str, description: str, source: Path,
     first_code = execute(env, log_path)
     attempts = ["clean checkpoint, fresh run"]
     code = first_code
-    if code:
+    fatal_exit_codes = {-6, -9, -11, 0xC0000005, 0xC0000017, 0xC0000409}
+    if code in fatal_exit_codes:
         # Native allocators can abort without a Python traceback. Reuse the
         # completed per-frame decisions and cap BLAS helper threads on retry.
         retry_env = env.copy()
@@ -277,6 +289,9 @@ def main() -> int:
         parser.error(f"sample video not found: {source}; provide --input PATH")
     if not (ROOT / "app" / "engine.py").is_file():
         parser.error(f"app/engine.py not found beside benchmark folder: {ROOT}")
+    if setup_check() != 0:
+        print("Benchmark stopped before any repair mode started. Fix the setup errors above and rerun.", file=sys.stderr)
+        return 2
     if args.threads < 1 or args.threads > 12:
         parser.error("--threads must be between 1 and 12")
     output_dir = (args.output or (HERE / "runs" / time.strftime("%Y%m%d-%H%M%S"))).expanduser().resolve()

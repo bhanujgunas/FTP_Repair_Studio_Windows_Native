@@ -37,4 +37,6 @@ else
 fi
 
 "$PYTHON_BIN" -m py_compile "$SCRIPT_DIR"/app/*.py
+echo "Checking the native HEVC decoder library..."
+PYTHONPATH="$SCRIPT_DIR/app${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON_BIN" -c 'import engine; engine.load_library("de265"); print("Native libde265 loaded")'
 echo "FTP Repair Studio dependencies are ready. Run: bash run.sh"
