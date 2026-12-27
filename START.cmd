@@ -38,9 +38,9 @@ if errorlevel 1 exit /b 1
 :launch
 if /i "%~1"=="--check" exit /b 0
 echo Keep this window open. Press Ctrl+C to stop.
-echo Open http://127.0.0.1:8766 if the browser does not open.
+echo Open http://127.0.0.1:8766 manually when you want to use the UI.
 if not exist "%~dp0input" mkdir "%~dp0input"
-"%PYTHON%" "%~dp0app\server.py" --input "%~dp0input" --workers 10 --port 8766 --data "%~dp0Queue" %*
+"%PYTHON%" "%~dp0app\server.py" --no-open --input "%~dp0input" --workers 10 --port 8766 --data "%~dp0Queue" %*
 if not errorlevel 1 exit /b 0
 echo Could not run the server. Check whether the app is already open.
 pause

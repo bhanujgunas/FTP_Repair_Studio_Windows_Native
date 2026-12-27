@@ -644,7 +644,10 @@ def probe_gpu():
 
 def main():
     global DATA,MAX_BYTES,WORKERS,SCANNING,SETTINGS,REPORTS
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument("--port",type=int,default=8765);p.add_argument("--data",default=str(ROOT.parent/"Queue"));p.add_argument("--max-mb",type=int,default=1024);p.add_argument("--workers",type=int,default=WORKERS);p.add_argument("--no-open",action="store_true");p.add_argument("--input",type=Path);a=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument("--port",type=int,default=8765);p.add_argument("--data",default=str(ROOT.parent/"Queue"));p.add_argument("--max-mb",type=int,default=1024);p.add_argument("--workers",type=int,default=WORKERS)
+    p.add_argument("--open-browser",dest="open_browser",action="store_true",help="Open the local UI automatically (opt-in)")
+    p.add_argument("--no-open",dest="open_browser",action="store_false",help=argparse.SUPPRESS);p.set_defaults(open_browser=False)
+    p.add_argument("--input",type=Path);a=p.parse_args()
     DATA=Path(a.data).resolve();DATA.mkdir(parents=True,exist_ok=True);MAX_BYTES=max(1,a.max_mb)*1024*1024;WORKERS=max(1,min(12,a.workers))
     server=ThreadingHTTPServer(("127.0.0.1",a.port),Handler);url=f"http://127.0.0.1:{a.port}"
     REPORTS=DATA.parent/"Reports"
@@ -664,7 +667,7 @@ def main():
     for _ in range(2):threading.Thread(target=worker,daemon=True).start()
 
     print(f"FTP Repair Studio · {url}\nFiles are stored locally in {DATA}\nPress Ctrl+C to stop.",flush=True)
-    if not a.no_open:
+    if a.open_browser:
         try:webbrowser.open(url)
         except Exception:pass
     try:server.serve_forever()
