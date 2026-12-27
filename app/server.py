@@ -636,6 +636,10 @@ def load_history():
             # Refresh download names for previously completed jobs too.
             # Internal output paths and original uploaded files remain unchanged.
             if j["status"] in ("verified","review"):
+                r=j.get("report") or {}
+                minimum=float(r.get("minimum_recovery_percent",j.get("min_recovery",95)))
+                if r.get("ffmpeg_decode_passed") and r.get("recovery_percent",0)>=minimum:
+                    j["status"]="verified"
                 j["outputs"]=discover_outputs(j)
             JOBS[j["id"]]=j
         except Exception:pass

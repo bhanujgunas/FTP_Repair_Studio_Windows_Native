@@ -913,7 +913,10 @@ def finish(restored,outdir,report,reportpath,make_playback):
         except (OSError,RepairError) as exc:
             report["screening_incomplete"]=True
             report["notes"].append(str(exc))
-    report["status"]="review" if (report.get("screening_incomplete") or not ok or report["decoder_warnings"] or report.get("visual_flags") or not report.get("recovery_acceptable",True)) else "verified"
+    # The configured recovery percentage is the acceptance gate. Visual
+    # heuristic flags remain visible in the report, but do not keep a fully
+    # decoded result under Needs review when the user accepted the threshold.
+    report["status"]="review" if (report.get("screening_incomplete") or not ok or not report.get("recovery_acceptable",True)) else "verified"
     if not report.get("recovery_acceptable",True):
         report["notes"].append(f"Recovery is below the configured go-enough threshold of {report['minimum_recovery_percent']}%.")
     report.update(cuda_planes=cuda_score.planes,cuda_error=cuda_score.error)
