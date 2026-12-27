@@ -37,10 +37,22 @@ def sha(p):
 def forward(b): return re.sub(rb"(?<!\r)\n",b"\r\n",b)
 def reverse(b): return b.replace(b"\r\n",b"\n")
 def insert(data,keys):
-    out=bytearray();last=0
-    for i in sorted(keys):
-        out.extend(data[last:i]);out.append(13);last=i
-    out.extend(data[last:])
+    # Public helper accepts arbitrary key order.
+    return insert_sorted(data, sorted(keys))
+
+def insert_sorted(data,keys):
+    """Insert CR bytes for an already sorted candidate tuple.
+
+    Candidate scans call this millions of times.  Avoiding a second sort and
+    repeated bytearray growth materially reduces CPU time without changing the
+    reconstructed bytes.
+    """
+    if not keys:return data
+    out=bytearray(len(data)+len(keys));src=0;dst=0
+    for i in keys:
+        n=i-src
+        out[dst:dst+n]=data[src:i];dst+=n;out[dst]=13;dst+=1;src=i
+    out[dst:]=data[src:]
     return bytes(out)
 def candidate_positions(data):
     positions=[m.start() for m in re.finditer(b"\n",data)]
@@ -360,7 +372,7 @@ def evaluate_many(dec,ctx,items,data,prev,scene,idx,workers,on_progress=None,rep
         try:
             c=dec.context(dec.params)
             for j,nal in history:dec.frame(c,nal,j,extract=False)
-            return dec.frame(c,insert(data,keys),idx)
+            return dec.frame(c,insert_sorted(data,keys),idx)
         except Exception:return None,[1]*999
         finally:
             if c:dec.free(c)
@@ -388,7 +400,11 @@ def evaluate_many(dec,ctx,items,data,prev,scene,idx,workers,on_progress=None,rep
         # resolution-sampled before they reach this queue, so a larger batch
         # improves PCIe and kernel occupancy without retaining full frames.
         # CPU-only scans keep the smaller batch to avoid excess native contexts.
-        size=min(128,max(8,workers*(10 if distributor else 8)))
+        # Larger in-flight batches keep CUDA/OpenCL occupied while native
+        # decoder workers prepare the next candidates. CPU-only scans retain
+        # the smaller queue to limit native decoder memory.
+        size=(min(512,max(16,workers*16)) if distributor
+              else min(128,max(8,workers*8)))
         batch=list(itertools.islice(it,size))
         pending=list(pool.map(decode,batch)) if distributor else None
         while batch:
@@ -439,7 +455,7 @@ def check_noise(dec,ctx,nal,data,missing,idx,workers,progress):
                          data,None,True,idx,workers,progress)
     for q in sorted(ranked,key=lambda x:x[0])[:32]:
         if q[5] or q[4]>1 or q[0]>max(30,strength*6):continue
-        alt=insert(data,q[-1])
+        alt=insert_sorted(data,q[-1])
         if alt==nal:continue
         test,err=standalone(alt)
         if test is None or err or not consumes_tail(alt,test):continue
@@ -451,7 +467,7 @@ def check_noise(dec,ctx,nal,data,missing,idx,workers,progress):
 def repair_nal(dec,ctx,data,missing,idx,prev,mode,workers,scene_hint,progress=None,threshold=45,stats=None):
     positions,required=candidate_positions(data);other=[i for i in positions if i not in required];k=missing-len(required)
     if k<0 or k>len(other):raise RepairError(f"Frame {idx+1}: no reversible byte placement fits its sample size.")
-    if k==0:return insert(data,required),False,1
+    if k==0:return insert_sorted(data,required),False,1
     count=math.comb(len(other),k);deep=mode=="deep";budget=220000 if deep else 12000
     accurate=deep and (os.environ.get("REPAIR_GPU")=="distributed-accurate" or os.getenv("REPAIR_ACCURACY")=="1")
     tried=0;seen=set();scanned=set();scene=scene_hint
@@ -580,7 +596,7 @@ def repair_nal(dec,ctx,data,missing,idx,prev,mode,workers,scene_hint,progress=No
     if not real:raise RepairError(f"Decoder could not evaluate frame {idx+1}.")
     best=min(real,key=lambda x:x[0])
     if best[0]>=1e8:raise RepairError(f"Decoder could not reconstruct frame {idx+1}.")
-    return insert(data,best[-1]),bad(best),tried
+    return insert_sorted(data,best[-1]),bad(best),tried
 
 def playback(src,dst):
     codecs=[("libx264",["-preset","fast","-crf","16","-pix_fmt","yuv420p"])]
