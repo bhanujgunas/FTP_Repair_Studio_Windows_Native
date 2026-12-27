@@ -10,6 +10,8 @@ import argparse, ctypes as C, ctypes.util, hashlib, itertools, json, math, os
 from pathlib import Path
 import re, shutil, struct, subprocess, sys, time, traceback
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from heapq import nsmallest
 from dataclasses import dataclass
 import numpy as np
 import threading
@@ -137,6 +139,10 @@ def tracks_from(b,moov):
         offsets=[read(b,off.body+8+step*i) for i in range(cn)]
         sc=child(b,st,b"stsc");entries=[struct.unpack_from(">III",b,sc.body+8+12*i) for i in range(u32(b,sc.body+4))]
         if not entries or entries[0][0]!=1:raise RepairError("Invalid chunk table.")
+        if any(per_chunk<1 or description!=1 or first>cn for first,per_chunk,description in entries):
+            raise RepairError("Invalid MP4 samples per chunk or description index.")
+        if any(left[0]>=right[0] for left,right in zip(entries,entries[1:])):
+            raise RepairError("MP4 chunk runs must increase.")
         samples=[];idx=0;j=0
         for n,offset in enumerate(offsets,1):
             while j+1<len(entries) and n>=entries[j+1][0]:j+=1
@@ -151,6 +157,27 @@ def probe(path):
     r=subprocess.run(["ffprobe","-v","error","-show_streams","-show_format","-of","json",str(path)],capture_output=True,text=True)
     if r.returncode:raise RepairError("ffprobe could not read MP4 metadata: "+r.stderr[-500:])
     return json.loads(r.stdout)
+def verify_sample_index(path,samples):
+    """Cross-check rebuilt MP4 offsets and sizes with an independent demuxer."""
+    cmd=["ffprobe","-v","error","-ignore_editlist","1","-show_entries",
+         "packet=pos,size","-of","compact=p=0:nk=0",str(path)]
+    with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True) as proc:
+        # Consume all output even on a mismatch so the child never blocks.
+        # The demuxer interleaves by timestamp, the file is ordered by offset.
+        remaining={s.pos:s.size for s in samples}
+        matches=len(remaining)==len(samples)
+        for line in proc.stdout:
+            fields=dict(part.split("=",1) for part in line.strip().split("|") if "=" in part)
+            if "pos" not in fields:
+                continue
+            try:
+                offset=int(fields["pos"])
+                if remaining.pop(offset,None)!=int(fields["size"]):
+                    matches=False
+            except (KeyError,ValueError):
+                matches=False
+    return proc.returncode==0 and matches and not remaining
+
 def validate(path,counts=None):
     r=subprocess.run(["ffmpeg","-nostdin","-v","error","-xerror","-progress","pipe:1","-i",str(path),"-map","0:v:0","-map","0:a?","-fps_mode","passthrough","-f","null","-"],capture_output=True,text=True)
     if counts is not None:
@@ -190,6 +217,13 @@ class HEVC:
             f=getattr(self.lib,n);f.restype=r;f.argtypes=args;return f
         self.new=bind("de265_new_decoder",P,[])
         self.free=bind("de265_free_decoder",I,[P])
+        self.reset=bind("de265_reset",None,[P]) if hasattr(self.lib,"de265_reset") else None
+        self.local=threading.local()
+        self.contexts=[]
+        self.metrics={"scan_seconds":0., "replay_seconds":0., "standalone_candidates":0,
+                      "replay_candidates":0, "decoder_resets":0, "full_replay_retries":0,
+                      "header_rejections":0, "shared_noise_scores":0}
+        self.pool=None
         self.push=bind("de265_push_NAL",I,[P,P,I,C.c_int64,P])
         self.decode=bind("de265_decode",I,[P,C.POINTER(I)])
         self.warn=bind("de265_get_warning",I,[P]);self.end=bind("de265_push_end_of_frame",None,[P])
@@ -198,8 +232,33 @@ class HEVC:
         self.width=bind("de265_get_image_width",I,[P,I]);self.height=bind("de265_get_image_height",I,[P,I])
     def context(self,params):
         c=self.new()
+        if not c:
+            raise MemoryError("HEVC decoder allocation failed")
         for n in params:self.push(c,n,len(n),0,None)
         return c
+    def independent_context(self):
+        # A reset discards all reference pictures. Only standalone hypotheses
+        # are independent. Never reset the main decoder or a live replay.
+        c=getattr(self.local,"decoder",None)
+        if c is None:
+            c=self.context(self.params)
+            self.local.decoder=c
+            self.contexts.append(c)
+        else:
+            self.reset(c)
+            for n in self.params:
+                self.push(c,n,len(n),0,None)
+        return c
+
+    def close_workers(self):
+        if self.pool is not None:
+            self.pool.shutdown(wait=True)
+            self.pool=None
+        for c in self.contexts:
+            self.free(c)
+        self.contexts.clear()
+        self.local=threading.local()
+
     def frame(self,c,nal,idx,extract=True):
         if not nal:return None,[1]
         self.push(c,nal,len(nal),idx,None);self.end(c)
@@ -357,12 +416,35 @@ def quality(ar,prev,errors,scene=False,stats=None):
     coherent=float(-((~badrow)&(g<.01)).sum())
     return float(full),float(temporal),float(spatial+bar*8+bad*10),float(prefix+bar*.7),float(bad),len(errors),coherent,float(-stop)
 
-def evaluate_many(dec,ctx,items,data,prev,scene,idx,workers,on_progress=None,replay=False):
-    """No fork: each candidate owns a separate native decoder context.
-    Cheap independent decoding ranks candidates; exact GOP replay restores
-    temporal reference state for the final shortlist.
+def valid_slice_prefix(prefix):
+    """Check an HEVC single-slice sample before allocating a picture.
+
+    Parse only the fixed NAL fields and the bounded ue(v) PPS identifier.
+    The first 15 slice bits fit before any emulation-prevention byte.
+    Leave non-VCL and extension units to the native decoder.
     """
-    result=[];last_report=time.monotonic();it=iter(items)
+    if len(prefix)<2 or prefix[0]&128 or not prefix[1]&7:
+        return False
+    kind=(prefix[0]>>1)&63
+    if kind>31 or (prefix[0]&1) or prefix[1]>>3:
+        return True
+    if len(prefix)<4 or not prefix[2]&128:
+        return False
+    # Skip first_slice_segment_in_pic_flag and the optional IRAP flag.
+    bits=16-1-int(16<=kind<=23)
+    value=int.from_bytes(prefix[2:4],"big") & ((1<<bits)-1)
+    zeros=bits-value.bit_length()
+    if zeros>6:
+        return False
+    pps_id=(value>>(bits-2*zeros-1))-1
+    return pps_id<=63
+
+def evaluate_many(dec,ctx,items,data,prev,scene,idx,workers,on_progress=None,replay=False):
+    """Score standalone placements or replay a shortlist with isolated references."""
+    started=time.monotonic()
+    result=[];last_report=started;it=iter(items)
+    reuse=not replay and dec.reset is not None and dec.pool is not None
+    fallback_frames=[]
     idr=bool(data) and ((data[0]>>1)&63) in (19,20)
     full_history=tuple(dec.history) if replay and not idr else ()
     # HEVC reference pictures normally fit inside a small decoded-picture
@@ -379,17 +461,34 @@ def evaluate_many(dec,ctx,items,data,prev,scene,idx,workers,on_progress=None,rep
         active_decodes[threading.get_ident()]=(time.monotonic(),idx)
         c=None
         try:
+            c=dec.independent_context() if reuse else dec.context(dec.params)
+            packet=insert_sorted(data,keys)
+            for j,nal in history:
+                picture,errors=dec.frame(c,nal,j,extract=False)
+                if history_short and (picture is None or errors):
+                    break
+            else:
+                candidate=dec.frame(c,packet,idx)
+                if not history_short or (candidate[0] is not None and not candidate[1]):
+                    return candidate
+            # A clean candidate can still depend on a failed reference.
+            fallback_frames.append(idx)
+            dec.free(c)
+            c=None
             c=dec.context(dec.params)
-            for j,nal in history:dec.frame(c,nal,j,extract=False)
-            candidate=dec.frame(c,insert_sorted(data,keys),idx)
-            if history_short and (candidate[0] is None or candidate[1]):
-                dec.free(c);c=dec.context(dec.params)
-                for j,nal in full_history:dec.frame(c,nal,j,extract=False)
-                candidate=dec.frame(c,insert_sorted(data,keys),idx)
-            return candidate
-        except Exception:return None,[1]*999
+            for j,nal in full_history:
+                dec.frame(c,nal,j,extract=False)
+            return dec.frame(c,packet,idx)
+        except MemoryError:
+            raise
+        except Exception:
+            if reuse and c:
+                dec.contexts.remove(c)
+                dec.local.decoder=None
+                dec.free(c)
+            return None,[1]*999
         finally:
-            if c:dec.free(c)
+            if c and not reuse:dec.free(c)
             active_decodes.pop(threading.get_ident(),None)
             if replay:replay_slots.release()
     def evaluate(keys,decoded=None,stats=None):
@@ -397,8 +496,10 @@ def evaluate_many(dec,ctx,items,data,prev,scene,idx,workers,on_progress=None,rep
             ar,err=decoded if decoded is not None else decode(keys)
             if replay or idr:
                 v=quality(ar,prev,err,scene,stats)
+                independent=v[0]
             else:
                 v=list(quality(ar,None,err,True,stats))
+                independent=v[0]
                 if ar is not None:
                     # Missing reference pictures are neutral gray. Coherent
                     # residuals, low chroma noise and valid syntax help rank
@@ -406,19 +507,21 @@ def evaluate_many(dec,ctx,items,data,prev,scene,idx,workers,on_progress=None,rep
                     residual=sum(float(np.abs(p.astype(np.float32)-128).mean()) for p in ar)
                     v[0]+=residual*.25;v[1]=residual
                 v=tuple(v)
-            return (*v,keys)
+            # Preserve the raw spatial score before the standalone residual
+            # penalty. The noise pass uses this score with no temporal prior.
+            return (*v,independent,keys)
+        except MemoryError:
+            raise
         except Exception:
-            return (1e9,1e9,1e9,1e9,1e9,999,1e9,1e9,keys)
-    with ThreadPoolExecutor(max_workers=workers) as pool:
-        # Keep the decoder ahead of the accelerator. Candidate planes are
-        # resolution-sampled before they reach this queue, so a larger batch
-        # improves PCIe and kernel occupancy without retaining full frames.
-        # CPU-only scans keep the smaller batch to avoid excess native contexts.
-        # Larger in-flight batches keep CUDA/OpenCL occupied while native
-        # decoder workers prepare the next candidates. CPU-only scans retain
-        # the smaller queue to limit native decoder memory.
-        size=(min(512,max(16,workers*16)) if distributor
-              else min(128,max(8,workers*8)))
+            return (1e9,1e9,1e9,1e9,1e9,999,1e9,1e9,1e9,keys)
+    executor=nullcontext(dec.pool) if dec.pool is not None else ThreadPoolExecutor(max_workers=workers)
+    with executor as pool:
+        # Overlap decoding and GPU scoring, keeping at most two sampled batches.
+        if distributor:
+            try:score_batch=max(1,min(24,int(os.environ.get("REPAIR_SCORE_BATCH",workers*2))))
+            except ValueError:score_batch=max(1,min(24,workers*2))
+            size=score_batch
+        else:size=min(128,max(8,workers*8))
         batch=list(itertools.islice(it,size))
         pending=list(pool.map(decode,batch)) if distributor else None
         while batch:
@@ -436,6 +539,11 @@ def evaluate_many(dec,ctx,items,data,prev,scene,idx,workers,on_progress=None,rep
                 phase="reference replay" if replay else "candidate scan"
                 on_progress(f"Frame {idx+1}: {phase} ({len(result):,} evaluated)")
                 last_report=time.monotonic()
+    dec.metrics["replay_seconds" if replay else "scan_seconds"]+=time.monotonic()-started
+    dec.metrics["replay_candidates" if replay else "standalone_candidates"]+=len(result)
+    dec.metrics["full_replay_retries"]+=len(fallback_frames)
+    if reuse:
+        dec.metrics["decoder_resets"]=dec.metrics["standalone_candidates"]-len(dec.contexts)
     return result
 
 def choose_beam(ranked,k):
@@ -444,7 +552,7 @@ def choose_beam(ranked,k):
         ans.update(x[-1] for x in sorted(ranked,key=f)[:k])
     return sorted(ans)
 
-def check_noise(dec,ctx,nal,data,missing,idx,workers,progress):
+def check_noise(dec,ctx,nal,data,missing,idx,workers,progress,shared_candidates=None):
     """A corrupt candidate can decode cleanly while ignoring the packet tail.
     Recheck only high-energy inter pictures. A flat or blurred picture alone
     is not evidence that bytes are misplaced.
@@ -465,20 +573,36 @@ def check_noise(dec,ctx,nal,data,missing,idx,workers,progress):
     progress(f"Frame {idx+1}: checking possible block corruption")
     # Prefer a complete packet over a premature decoder stop, even when
     # temporal similarity favored a damaged candidate across a scene cut.
-    ranked=evaluate_many(dec,ctx,combos(data,missing,limit=220000),
-                         data,None,True,idx,workers,progress)
-    for q in sorted(ranked,key=lambda x:x[0])[:32]:
-        if q[5] or q[4]>1 or q[0]>max(30,strength*6):continue
-        alt=insert_sorted(data,q[-1])
+    scores=shared_candidates if shared_candidates is not None else {}
+    scanned_here=0
+    if scores:
+        dec.metrics["shared_noise_scores"]+=len(scores)
+    positions,required=candidate_positions(data)
+    total=math.comb(len(positions)-len(required),missing-len(required))
+    if len(scores)<total:
+        # A partial beam is only a subset. Fill in unseen complete candidates
+        # before selecting the top 32, preserving combination order for ties.
+        unseen=(key for key in combos(data,missing,limit=220000) if key not in scores)
+        rows=evaluate_many(dec,ctx,unseen,data,None,True,idx,workers,progress)
+        scanned_here=len(rows)
+        scores.update((row[-1],(row[-2],row[5],row[4])) for row in rows)
+    # Combinations are lexicographic on the optional positions. All required
+    # positions are identical, so comparing the complete keys breaks ties too.
+    ranked=nsmallest(32,scores,key=lambda key:(scores[key][0],key))
+    for keys in ranked:
+        score,warnings,bad=scores[keys]
+        if warnings or bad>1 or score>max(30,strength*6):continue
+        alt=insert_sorted(data,keys)
         if alt==nal:continue
         test,err=standalone(alt)
         if test is None or err or not consumes_tail(alt,test):continue
-        replay=evaluate_many(dec,ctx,[q[-1]],data,None,True,idx,workers,replay=True)[0]
-        if replay[5]==0 and replay[4]<=1 and replay[0]<1e8:
-            return alt,False,len(ranked)+1
-    return nal,True,len(ranked)
+        scored=evaluate_many(dec,ctx,[keys],data,None,True,idx,workers,replay=True)[0]
+        scanned_here+=1
+        if scored[5]==0 and scored[4]<=1 and scored[0]<1e8:
+            return alt,False,scanned_here
+    return nal,True,scanned_here
 
-def repair_nal(dec,ctx,data,missing,idx,prev,mode,workers,scene_hint,progress=None,threshold=45,stats=None):
+def repair_nal(dec,ctx,data,missing,idx,prev,mode,workers,scene_hint,progress=None,threshold=45,stats=None,noise_scores=None):
     positions,required=candidate_positions(data);other=[i for i in positions if i not in required];k=missing-len(required)
     if k<0 or k>len(other):raise RepairError(f"Frame {idx+1}: no reversible byte placement fits its sample size.")
     if k==0:return insert_sorted(data,required),False,1
@@ -486,6 +610,13 @@ def repair_nal(dec,ctx,data,missing,idx,prev,mode,workers,scene_hint,progress=No
     accurate=deep and (os.environ.get("REPAIR_GPU")=="distributed-accurate" or os.getenv("REPAIR_ACCURACY")=="1")
     tried=0;seen=set();scanned=set();scene=scene_hint
     idr=bool(data) and ((data[0]>>1)&63) in (19,20)
+    # Only retain full combinations within the noise pass's search domain.
+    # Keep spatial score, warning count and bad-pixel metric, never image planes.
+    cache_noise=(noise_scores is not None and count<=220000 and len(data)+missing>=128
+                 and ((data[0]>>1)&63)<16)
+    # All placements past the first four bytes share the same syntax check.
+    # An incomplete beam prefix can still be repaired by a later insertion.
+    header_cache={}
     def scan(items):
         nonlocal tried
         # Beam refinement can generate the same insertion set through several
@@ -500,8 +631,20 @@ def repair_nal(dec,ctx,data,missing,idx,prev,mode,workers,scene_hint,progress=No
                     before+=1
                     continue
                 scanned.add(key)
+                if len(key)==missing:
+                    prefix_keys=tuple(i for i in key if i<4) if key and key[0]<4 else ()
+                    if prefix_keys not in header_cache:
+                        prefix=insert_sorted(data[:4],prefix_keys)
+                        header_cache[prefix_keys]=valid_slice_prefix(prefix)
+                    if not header_cache[prefix_keys]:
+                        dec.metrics["header_rejections"]+=1
+                        continue
                 yield key
         r=evaluate_many(dec,ctx,unique_items(),data,prev,scene,idx,workers,progress)
+        if cache_noise:
+            for row in r:
+                if len(row[-1])==missing:
+                    noise_scores[row[-1]]=(row[-2],row[5],row[4])
         tried+=len(r)
         if before and stats is not None:
             stats["candidate_duplicates_skipped"]=stats.get("candidate_duplicates_skipped",0)+before
@@ -789,6 +932,7 @@ def repair(input_path,outdir,mode="balanced",make_playback=True,workers=4):
         emit("Reconstructing",9,"Preparing Intel OpenCL and NVIDIA CUDA candidate scoring")
     dec=HEVC(video.params);ctx=dec.context(video.params);prev=None;warnings=[];visual_flags=[];searched=0;szhistory=[];qhistory=[];candidate_frames=0
     try:
+        dec.pool=ThreadPoolExecutor(max_workers=workers)
         for i,(s,audios) in enumerate(groups):
             k,d=lookup[s.pos]
             nd=anchors[i+1][2] if i+1<len(anchors) else missing
@@ -807,16 +951,18 @@ def repair(input_path,outdir,mode="balanced",make_playback=True,workers=4):
                 def update(msg):emit("Reconstructing",pct,msg,frame=i+1,total=len(groups))
                 # Native standalone preselection followed by reference-GOP replay.
                 threshold=max(45,2.5*float(np.median(qhistory[-12:]))+20) if qhistory else 120
+                noise_scores={}
                 resumed=i in saved
                 if resumed:
                     nal,suspicious,n,noise_checked=saved[i]
                 else:
-                    nal,suspicious,n=repair_nal(dec,ctx,dat,miss,i,prev,mode,workers,scene,update,threshold,report)
+                    nal,suspicious,n=repair_nal(dec,ctx,dat,miss,i,prev,mode,workers,scene,update,threshold,report,noise_scores)
                     noise_checked=False
                 extra=0
                 if not noise_checked:
                     original_nal=nal
-                    nal,uncertain,extra=check_noise(dec,ctx,nal,dat,miss,i,workers,update)
+                    nal,uncertain,extra=check_noise(dec,ctx,nal,dat,miss,i,workers,update,noise_scores)
+                    noise_scores.clear()
                     if nal!=original_nal:
                         report.setdefault("noise_corrections",[]).append(i+1)
                         update(f"Frame {i+1}: corrected early decoder stop")
@@ -843,7 +989,10 @@ def repair(input_path,outdir,mode="balanced",make_playback=True,workers=4):
             payloads[s.pos]=struct.pack(">I",s.size-4)+nal;szhistory.append(s.size)
             if i%8==0 or i==len(groups)-1:
                 emit("Reconstructing",pct,f"Video frame {i+1:,}/{len(groups):,} · {searched:,} candidates checked",frame=i+1,total=len(groups))
-    finally:dec.free(ctx)
+    finally:
+        dec.close_workers()
+        dec.free(ctx)
+    report["hevc_performance"]=dec.metrics
     emit("Rebuilding",87,"Reassembling MP4 with original sample sizes and timing")
     out=bytearray(normalized[:mdat.body])
     for s in all_samples:
@@ -854,6 +1003,9 @@ def repair(input_path,outdir,mode="balanced",make_playback=True,workers=4):
     rt=forward(out)==raw
     if not rt:raise RepairError("Reconstruction does not round-trip to the uploaded ASCII-corrupted file. Rejecting candidate.")
     restored.write_bytes(out);report.update(result="reconstructed",roundtrip=True,decoder_warnings=warnings,visual_flags=visual_flags,candidates=searched,damaged_video_samples=candidate_frames,video_samples=len(video.samples),aac_samples_validated=avcount)
+    report["sample_index_verified"]=verify_sample_index(restored,all_samples)
+    if not report["sample_index_verified"]:
+        report["notes"].append("The demuxed packet positions or sizes could not be confirmed against the MP4 sample table.")
     report["notes"].append("Round-trip verifies consistency with the FTP conversion, not byte-identical identity. The decoder and visual heuristic can accept ambiguous or visually imperfect candidates.")
     return finish(restored,outdir,report,reportpath,make_playback)
 
@@ -916,7 +1068,7 @@ def finish(restored,outdir,report,reportpath,make_playback):
     # The configured recovery percentage is the acceptance gate. Visual
     # heuristic flags remain visible in the report, but do not keep a fully
     # decoded result under Needs review when the user accepted the threshold.
-    report["status"]="review" if (report.get("screening_incomplete") or not ok or not report.get("recovery_acceptable",True)) else "verified"
+    report["status"]="review" if (report.get("sample_index_verified") is False or report.get("screening_incomplete") or not ok or not report.get("recovery_acceptable",True)) else "verified"
     if not report.get("recovery_acceptable",True):
         report["notes"].append(f"Recovery is below the configured go-enough threshold of {report['minimum_recovery_percent']}%.")
     report.update(cuda_planes=cuda_score.planes,cuda_error=cuda_score.error)

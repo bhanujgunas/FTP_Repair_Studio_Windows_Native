@@ -1,0 +1,5 @@
+﻿mode,backend,status,seconds,seconds_vs_cpu,speedup_vs_cpu_percent,recovery_percent,decoded_frames,expected_frames,candidates,intel_planes,cuda_planes,output_sha256,matches_cpu_output,retry_note
+CPU only,cpu,verified,1011.52,0.0,0.0,100,403,403,136285,,0,093fded1b5868d1df4d6e727fb26448ea3fb28cd1378b3821c38b83561e9d5d7,True,
+GPU (CUDA),auto,verified,988.9,-22.62,2.24,100,403,403,136285,,410406,093fded1b5868d1df4d6e727fb26448ea3fb28cd1378b3821c38b83561e9d5d7,True,
+Dual (CPU + GPUs),distributed-accurate,verified,1659.03,647.51,-64.01,100,403,403,463617,265551,519477,093fded1b5868d1df4d6e727fb26448ea3fb28cd1378b3821c38b83561e9d5d7,True,First process exited 3221226505; resumed from the saved search checkpoint. Total elapsed is folder creation to final report.
+TPU,unsupported,unavailable,,,,,,,,,,,False,
