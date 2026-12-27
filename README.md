@@ -29,6 +29,8 @@ Reports include per-file status, decoded frame coverage, warnings, selected acce
 
 Deep distributed mode uses conservative leader-first replay reduction. It validates a clearly dominant candidate before skipping redundant reference replays. Native decoder snapshots are not assumed because libde265 does not expose a safe snapshot/restore API.
 
+Candidate replay first analyzes a 24-frame reference window. If the short replay cannot decode cleanly, it automatically retries with the complete GOP history. Set `REPAIR_REFERENCE_WINDOW` to change the window, or set it to `0` to always use full history.
+
 ## Hardware
 
 CPU-only mode works everywhere. CUDA and OpenCL acceleration are optional. A stronger NVIDIA GPU can speed candidate scoring, but the workload remains constrained by video size, memory, codec support, and the repair search complexity. Automatic fallback keeps a job running when a selected accelerator is unavailable.

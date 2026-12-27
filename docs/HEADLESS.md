@@ -83,6 +83,8 @@ The Windows build uses the installed NVIDIA driver and CUDA runtime. Linux suppo
 
 Deep distributed replay uses a conservative leader-first optimization. When one candidate has a large score margin, the engine fully replays that candidate and skips the remaining shortlist only if syntax, temporal continuity, noise, and coherence checks all pass. `REPAIR_REPLAY_LIMIT` can lower the maximum replay shortlist for controlled experiments. The native libde265 API does not expose serializable decoder-state snapshots, so the engine does not fake snapshots by dropping reference pictures, which could reduce recovery accuracy.
 
+Replay also uses a short reference window first. The default is 24 recent reference frames, controlled by `REPAIR_REFERENCE_WINDOW`. Any decoder failure automatically retries the candidate with the full GOP history. Set the value to `0` for full-history replay on every candidate.
+
 Colab GPU runtimes such as T4, L4, A100, and similar NVIDIA environments can help when the CUDA driver is exposed to the notebook. A GPU that is visible to `nvidia-smi` but lacks the driver API or NVRTC library will fall back to CPU scoring. GPU performance does not guarantee a proportional total speedup because native frame decoding and reference replay remain CPU-heavy.
 
 Use `distributed-accurate` when recovery quality is the priority. Use `distributed` for a faster search with a smaller replay shortlist. Use `cpu` when reproducibility or a GPU-free VM is more important than speed.

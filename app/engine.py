@@ -364,7 +364,16 @@ def evaluate_many(dec,ctx,items,data,prev,scene,idx,workers,on_progress=None,rep
     """
     result=[];last_report=time.monotonic();it=iter(items)
     idr=bool(data) and ((data[0]>>1)&63) in (19,20)
-    history=tuple(dec.history) if replay and not idr else ()
+    full_history=tuple(dec.history) if replay and not idr else ()
+    # HEVC reference pictures normally fit inside a small decoded-picture
+    # buffer.  Try a short tail first to avoid replaying an entire GOP for
+    # every candidate; fall back to the complete GOP if the decoder reports
+    # an error or cannot produce a picture.
+    try:reference_window=max(0,int(os.environ.get("REPAIR_REFERENCE_WINDOW","24")))
+    except ValueError:reference_window=24
+    history=(full_history[-reference_window:] if reference_window and len(full_history)>reference_window
+             else full_history)
+    history_short=history is not full_history
     def decode(keys):
         if replay:replay_slots.acquire()
         active_decodes[threading.get_ident()]=(time.monotonic(),idx)
@@ -372,7 +381,12 @@ def evaluate_many(dec,ctx,items,data,prev,scene,idx,workers,on_progress=None,rep
         try:
             c=dec.context(dec.params)
             for j,nal in history:dec.frame(c,nal,j,extract=False)
-            return dec.frame(c,insert_sorted(data,keys),idx)
+            candidate=dec.frame(c,insert_sorted(data,keys),idx)
+            if history_short and (candidate[0] is None or candidate[1]):
+                dec.free(c);c=dec.context(dec.params)
+                for j,nal in full_history:dec.frame(c,nal,j,extract=False)
+                candidate=dec.frame(c,insert_sorted(data,keys),idx)
+            return candidate
         except Exception:return None,[1]*999
         finally:
             if c:dec.free(c)
