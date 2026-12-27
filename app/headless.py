@@ -214,6 +214,7 @@ class HeadlessRunner:
         work.mkdir(parents=True, exist_ok=True)
         report = None
         error = None
+        full_check = bool(job.get("full_check"))
         for backend in self.routes():
             attempts = job.setdefault("attempts", [])
             if backend not in attempts:
@@ -225,7 +226,7 @@ class HeadlessRunner:
             if not self.args.playback:
                 command.append("--no-playback")
             env = os.environ.copy()
-            env.update(REPAIR_GPU=backend, REPAIR_ACCURACY="1" if backend == "distributed-accurate" else "0", PYTHONUTF8="1")
+            env.update(REPAIR_GPU=backend, REPAIR_ACCURACY="1" if backend == "distributed-accurate" else "0", REPAIR_MIN_RECOVERY=str(self.args.min_recovery), REPAIR_FULL_CHECK="1" if full_check else "", REPAIR_REFERENCE_WINDOW="0" if full_check else os.environ.get("REPAIR_REFERENCE_WINDOW","24"), PYTHONUTF8="1")
             process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1, env=env)
             report = None
             error = None
@@ -262,6 +263,11 @@ class HeadlessRunner:
                     except (OSError, ValueError):
                         report = None
             if return_code == 0 and report and report.get("ffmpeg_decode_passed"):
+                if not full_check and not report.get("recovery_acceptable", True):
+                    job["full_check"] = True
+                    job["message"] = f"Recovery {report.get('recovery_percent','?')}% is below {self.args.min_recovery}%; running full affected-frame check"
+                    self.persist()
+                    return self.run_engine(source, job)
                 return report, None, backend
             error = error or (f"engine exited with code {return_code}")
             job["message"] = f"{backend} failed: {error}"
@@ -370,8 +376,10 @@ def main():
     parser.add_argument("--no-playback", dest="playback", action="store_false", help="Do not create H.264 playback copies")
     parser.add_argument("--no-fallback", dest="fallback", action="store_false", help="Do not test another acceleration route after failure")
     parser.add_argument("--retry-failed", action="store_true", help="Retry failed jobs from the saved state")
+    parser.add_argument("--min-recovery", type=float, default=95, help="Go-enough recovery percentage (default: 95)")
     args = parser.parse_args()
     args.workers = max(1, min(12, args.workers))
+    args.min_recovery = max(0, min(100, args.min_recovery))
     try:
         return HeadlessRunner(args).run()
     except (OSError, ValueError, RuntimeError) as exc:

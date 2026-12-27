@@ -36,6 +36,8 @@ bash run.sh
 
 The script asks for the full input folder path and full output folder path. It installs or checks FFmpeg, libde265, OpenCL loader support, and NumPy when `INSTALL_DEPS=1`, which is the default.
 
+Recovery acceptance defaults to 95%. A result below the threshold is automatically retried once with full-history replay. Override it with `--min-recovery 98`.
+
 The script defaults to:
 
 ```text

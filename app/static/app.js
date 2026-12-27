@@ -61,7 +61,7 @@ clearDialog.onclose=async()=>{
 async function localCommand(action){
  const r=await fetch('/api/'+action,{method:'POST',headers:{
    'X-Repair-Token':token,'X-GPU':$('gpu').value,'X-Workers':$('workers').value,
-   'X-Fallback':$('fallback').checked?'yes':'no','X-Playback':$('playback').checked?'yes':'no','X-Mode':mode}});
+   'X-Fallback':$('fallback').checked?'yes':'no','X-Playback':$('playback').checked?'yes':'no','X-Mode':mode,'X-Min-Recovery':$('min-recovery').value||'95'}});
  const result=await r.json();
  if(!r.ok)throw Error(result.error);
  if(result.errors?.length)alertMsg(result.errors.join(' · '));
@@ -92,7 +92,7 @@ function addFiles(files){
 }
 function uploadFile(j){
  return new Promise((resolve,reject)=>{
- const x=new XMLHttpRequest();x.open('POST','/api/upload');x.setRequestHeader('X-Repair-Token',token);x.setRequestHeader('X-Modified',String(j.file.lastModified));x.setRequestHeader('X-Filename',encodeURIComponent(j.name));x.setRequestHeader('X-Fallback',j.fallback?'yes':'no');x.setRequestHeader('X-GPU',j.gpu);x.setRequestHeader('X-Workers',j.workers);x.setRequestHeader('X-Mode',j.mode);x.setRequestHeader('X-Playback',j.playback?'yes':'no');x.setRequestHeader('Content-Type','application/octet-stream');
+ const x=new XMLHttpRequest();x.open('POST','/api/upload');x.setRequestHeader('X-Repair-Token',token);x.setRequestHeader('X-Modified',String(j.file.lastModified));x.setRequestHeader('X-Filename',encodeURIComponent(j.name));x.setRequestHeader('X-Fallback',j.fallback?'yes':'no');x.setRequestHeader('X-GPU',j.gpu);x.setRequestHeader('X-Workers',j.workers);x.setRequestHeader('X-Mode',j.mode);x.setRequestHeader('X-Playback',j.playback?'yes':'no');x.setRequestHeader('X-Min-Recovery',$('min-recovery').value||'95');x.setRequestHeader('Content-Type','application/octet-stream');
  x.upload.onprogress=e=>{if(e.lengthComputable){j.progress=100*e.loaded/e.total;j.message='Uploading '+fmt(e.loaded)+' of '+fmt(e.total);render()}};
  x.onload=()=>{try{const r=JSON.parse(x.responseText);if(x.status===201)resolve(r.job);else reject(Error(r.error||'Upload failed'))}catch(e){reject(e)}};
  x.onerror=()=>reject(Error('Cannot reach local server.'));x.send(j.file);
@@ -126,6 +126,7 @@ async function poll(){
    $('workers').value=pref.workers;
    $('playback').checked=pref.playback;
    $('fallback').checked=pref.fallback;
+   $('min-recovery').value=pref.min_recovery??95;
    document.querySelector('[data-mode="'+pref.mode+'"]').click();
  }
  scanErrors=d.scan_errors;
@@ -208,8 +209,8 @@ function render(){
  const recovery=row.querySelector('.recovery');
  recovery.hidden=!report;
  if(report){
-   const parts=[report.recovery_percent==null?'Frame recovery unavailable':
-      report.recovery_percent+'% frames decoded ('+report.decoded_frames+'/'+report.expected_frames+')'];
+ const parts=[report.recovery_percent==null?'Frame recovery unavailable':
+      report.recovery_percent+'% frames decoded ('+report.decoded_frames+'/'+report.expected_frames+')'+(report.minimum_recovery_percent!=null?' · go-enough '+report.minimum_recovery_percent+'%':'')];
    if(report.unflagged_frame_percent!=null && !report.codec_method)parts.push(report.unflagged_frame_percent+'% unflagged');
    if(report.screening_incomplete)parts.push('Visual scan incomplete');
    if(report.screened_frames)parts.push(report.screened_frames+' frames screened');

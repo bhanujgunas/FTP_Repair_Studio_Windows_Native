@@ -11,6 +11,8 @@ FTP Repair Studio repairs supported FTP ASCII transfer damage in H.264 and HEVC 
 
 The command window shows live progress, queue totals, elapsed time, and an ETA. The browser is not opened automatically. Finished files are written to `Queue/Exports` and the browser provides queue filtering and reports.
 
+The UI and headless runner use a 95% go-enough recovery threshold by default. A result below the threshold automatically gets one slower full-history check of the affected repair path. Change it in the UI or with `--min-recovery 98`.
+
 ## Headless and Colab
 
 On Linux or Google Colab, run `bash install.sh` once before the launcher. It installs the required system libraries and NumPy, tolerates the optional r2u source warning found in some Colab images, and validates the Python files.

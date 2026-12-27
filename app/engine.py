@@ -369,8 +369,8 @@ def evaluate_many(dec,ctx,items,data,prev,scene,idx,workers,on_progress=None,rep
     # buffer.  Try a short tail first to avoid replaying an entire GOP for
     # every candidate; fall back to the complete GOP if the decoder reports
     # an error or cannot produce a picture.
-    try:reference_window=max(0,int(os.environ.get("REPAIR_REFERENCE_WINDOW","24")))
-    except ValueError:reference_window=24
+    try:reference_window=max(0,int(os.environ.get("REPAIR_REFERENCE_WINDOW","0" if os.environ.get("REPAIR_FULL_CHECK") else "24")))
+    except ValueError:reference_window=0 if os.environ.get("REPAIR_FULL_CHECK") else 24
     history=(full_history[-reference_window:] if reference_window and len(full_history)>reference_window
              else full_history)
     history_short=history is not full_history
@@ -768,14 +768,14 @@ def repair(input_path,outdir,mode="balanced",make_playback=True,workers=4):
                 except (TypeError,ValueError):continue
             return highest,count,path.stat().st_mtime_ns
         except OSError:return -1,0,0
-    if checkpoint_candidates:
+    if checkpoint_candidates and not os.environ.get("REPAIR_FULL_CHECK"):
         source=max(checkpoint_candidates,key=checkpoint_rank)
         active=outdir/source.name
         if source.resolve()!=active.resolve():
             shutil.copy2(source,active)
         checkpoint=active
     saved={}
-    if checkpoint.exists():
+    if checkpoint.exists() and not os.environ.get("REPAIR_FULL_CHECK"):
         for line in checkpoint.read_bytes().splitlines():
             try:
                 item=json.loads(line)
@@ -893,6 +893,10 @@ def finish(restored,outdir,report,reportpath,make_playback):
     if str(expected).isdigit() and int(expected)>0:
         report["expected_frames"]=int(expected)
         report["recovery_percent"]=round(min(100,100*report["decoded_frames"]/int(expected)),2)
+        try:min_recovery=max(0,min(100,float(os.environ.get("REPAIR_MIN_RECOVERY","95"))))
+        except ValueError:min_recovery=95.0
+        report["minimum_recovery_percent"]=min_recovery
+        report["recovery_acceptable"]=report["recovery_percent"]>=min_recovery
         report["notes"].append("Recovery percentage measures frames decoded versus the MP4 sample count, not original byte identity.")
         if report["decoded_frames"]!=int(expected):
             ok=False
@@ -909,7 +913,9 @@ def finish(restored,outdir,report,reportpath,make_playback):
         except (OSError,RepairError) as exc:
             report["screening_incomplete"]=True
             report["notes"].append(str(exc))
-    report["status"]="review" if report.get("screening_incomplete") or not ok or report["decoder_warnings"] or report.get("visual_flags") else "verified"
+    report["status"]="review" if (report.get("screening_incomplete") or not ok or report["decoder_warnings"] or report.get("visual_flags") or not report.get("recovery_acceptable",True)) else "verified"
+    if not report.get("recovery_acceptable",True):
+        report["notes"].append(f"Recovery is below the configured go-enough threshold of {report['minimum_recovery_percent']}%.")
     report.update(cuda_planes=cuda_score.planes,cuda_error=cuda_score.error)
     if distributor is not None:
         report.update(intel_planes=distributor.counts["intel"],cuda_planes=distributor.counts["cuda"],

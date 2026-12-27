@@ -145,11 +145,11 @@ def discover_outputs(j):
         p=jobdir(j)/"output"/item
         if p.is_file():outputs.append({"kind":item,"label":label,"name":name,"bytes":p.stat().st_size,"url":f"/api/jobs/{j['id']}/download/{item}"})
     return outputs
-def popen_engine(cmd,gpu,accuracy):
+def popen_engine(cmd,gpu,accuracy,min_recovery=95,full_check=False):
     options={"creationflags":subprocess.CREATE_NEW_PROCESS_GROUP} if os.name=="nt" else {"start_new_session":True}
     return subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                             text=True,encoding="utf-8",errors="replace",bufsize=1,
-                            env={**os.environ,"REPAIR_ACCURACY":str(int(accuracy)),"REPAIR_GPU":gpu,"PYTHONUTF8":"1"},**options)
+                            env={**os.environ,"REPAIR_ACCURACY":str(int(accuracy)),"REPAIR_GPU":gpu,"REPAIR_MIN_RECOVERY":str(min_recovery),"REPAIR_FULL_CHECK":"1" if full_check else "","REPAIR_REFERENCE_WINDOW":"0" if full_check else os.environ.get("REPAIR_REFERENCE_WINDOW","24"),"PYTHONUTF8":"1"},**options)
 def checkpoint_hint(j):
     out=jobdir(j)/"output"
     if not out.is_dir():return ""
@@ -199,6 +199,8 @@ def enqueue(headers,jid,folder,name,length,mode,dates,native=False,input_key=Non
     j["workers"]=int(workers) if workers in map(str,range(1,13)) else WORKERS
     gpu=headers.get("X-GPU","auto")
     j["gpu"]=gpu if gpu in ("hybrid","cpu","auto","distributed","distributed-accurate") else "auto"
+    try:j["min_recovery"]=max(0,min(100,float(headers.get("X-Min-Recovery","95"))))
+    except ValueError:j["min_recovery"]=95.0
     j.update(dates=dates,native=native,input_key=input_key,fallback=headers.get("X-Fallback")!="no")
     with LOCK:
         if input_key:j.update(SETTINGS)
@@ -298,8 +300,10 @@ def preferences(h):
     if gpu not in ("distributed-accurate","distributed","auto","hybrid","cpu"):raise ValueError("Invalid acceleration")
     workers=int(h.get("X-Workers") or WORKERS)
     if not 1<=workers<=12:raise ValueError("Invalid worker count")
+    try:min_recovery=max(0,min(100,float(h.get("X-Min-Recovery","95"))))
+    except ValueError:raise ValueError("Recovery threshold must be between 0 and 100")
     return dict(gpu=gpu,mode="deep" if gpu.startswith("distributed") or h.get("X-Mode","deep")=="deep" else "balanced",
-                playback=h.get("X-Playback")!="no",fallback=h.get("X-Fallback")!="no",workers=workers)
+                playback=h.get("X-Playback")!="no",fallback=h.get("X-Fallback")!="no",workers=workers,min_recovery=min_recovery)
 
 def scan_input(directory):
     global SCANNING
@@ -384,7 +388,7 @@ def worker():
             out=jobdir(j)/"output";out.mkdir(exist_ok=True)
             cmd=[sys.executable,"-u",str(ROOT/"engine.py"),str(jobdir(j)/"input"/j["name"]),str(out),"--mode",j["mode"],"--workers",str(j.get("workers",WORKERS))]
             if not j["playback"]:cmd.append("--no-playback")
-            p=popen_engine(cmd,backend,j["gpu"]=="distributed-accurate")
+            p=popen_engine(cmd,backend,j["gpu"]=="distributed-accurate",j.get("min_recovery",95),j.get("full_check",False))
             with LOCK:
                 j["process"]=p
                 if j.get("cancel_requested") or j.get("pause_requested"):stop_process(p)
@@ -423,6 +427,11 @@ def worker():
                 elif rc in (71,3221226505,3221225477) and j.get("restarts",0)<2:
                     update(j,status="queued",stage="Restarting",restarts=j.get("restarts",0)+1,
                            message="Restarting the native decoder from saved frame decisions")
+                    TASKS.put(jid)
+                elif success and not report.get("recovery_acceptable",True) and not j.get("full_check"):
+                    j["full_check"]=True
+                    update(j,status="queued",stage="Full accuracy retry",progress=0,
+                           message=f"Recovery {report.get('recovery_percent','?')}% is below {j.get('min_recovery',95)}%; running full affected-frame check")
                     TASKS.put(jid)
                 elif success:
                     update(j,status=report.get("status","review"),stage="Complete",progress=100,report=report,outputs=discover_outputs(j),message="Recovery candidate verified by decoder" if report.get("status")=="verified" else "Candidate needs review; see report")
