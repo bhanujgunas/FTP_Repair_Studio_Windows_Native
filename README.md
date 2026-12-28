@@ -13,6 +13,8 @@ The command window shows live progress, queue totals, elapsed time, and an ETA. 
 
 The UI and headless runner use a 95% go-enough recovery threshold by default. A result below the threshold automatically gets one slower full-history check of the affected repair path. Change it in the UI or with `--min-recovery 98`.
 
+The UI also lets you tune distributed candidate batch size (1–24) and concurrent reference replays (1–4). The defaults are 4 and 2 to limit decoder memory use. Larger values can feed accelerators more work, while a failed native allocation automatically restarts the saved repair with fewer threads, a smaller batch, and fewer concurrent replays.
+
 ## Headless and Colab
 
 On Linux or Google Colab, run `bash install.sh` once before the launcher. It installs the required system libraries and NumPy, tolerates the optional r2u source warning found in some Colab images, and validates the Python files.

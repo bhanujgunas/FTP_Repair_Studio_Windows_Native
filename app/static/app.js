@@ -61,6 +61,7 @@ clearDialog.onclose=async()=>{
 async function localCommand(action){
  const r=await fetch('/api/'+action,{method:'POST',headers:{
    'X-Repair-Token':token,'X-GPU':$('gpu').value,'X-Workers':$('workers').value,
+   'X-Score-Batch':$('score-batch').value,'X-Replay-Concurrency':$('replay-concurrency').value,
    'X-Fallback':$('fallback').checked?'yes':'no','X-Playback':$('playback').checked?'yes':'no','X-Mode':mode,'X-Min-Recovery':$('min-recovery').value||'95'}});
  const result=await r.json();
  if(!r.ok)throw Error(result.error);
@@ -87,12 +88,12 @@ function addFiles(files){
  if(clearing||clearDialog.open)return;
  for(const f of files){if(!/\.(mp4|mov|m4v)$/i.test(f.name)){alertMsg('Unsupported file: '+f.name);continue}
  if(f.size>maxBytes||!f.size){alertMsg('File is empty or too large: '+f.name);continue}
- local.push({id:'local-'+crypto.randomUUID(),name:f.name,bytes:f.size,file:f,status:'uploading',progress:0,stage:'Upload pending',message:'Waiting to upload locally',mode,fallback:$("fallback").checked,gpu:$('gpu').value,workers:$('workers').value,playback:$('playback').checked,log:[],outputs:[]})}
+ local.push({id:'local-'+crypto.randomUUID(),name:f.name,bytes:f.size,file:f,status:'uploading',progress:0,stage:'Upload pending',message:'Waiting to upload locally',mode,fallback:$("fallback").checked,gpu:$('gpu').value,workers:$('workers').value,score_batch:$('score-batch').value,replay_concurrency:$('replay-concurrency').value,playback:$('playback').checked,log:[],outputs:[]})}
  render();uploadNext();
 }
 function uploadFile(j){
  return new Promise((resolve,reject)=>{
- const x=new XMLHttpRequest();x.open('POST','/api/upload');x.setRequestHeader('X-Repair-Token',token);x.setRequestHeader('X-Modified',String(j.file.lastModified));x.setRequestHeader('X-Filename',encodeURIComponent(j.name));x.setRequestHeader('X-Fallback',j.fallback?'yes':'no');x.setRequestHeader('X-GPU',j.gpu);x.setRequestHeader('X-Workers',j.workers);x.setRequestHeader('X-Mode',j.mode);x.setRequestHeader('X-Playback',j.playback?'yes':'no');x.setRequestHeader('X-Min-Recovery',$('min-recovery').value||'95');x.setRequestHeader('Content-Type','application/octet-stream');
+ const x=new XMLHttpRequest();x.open('POST','/api/upload');x.setRequestHeader('X-Repair-Token',token);x.setRequestHeader('X-Modified',String(j.file.lastModified));x.setRequestHeader('X-Filename',encodeURIComponent(j.name));x.setRequestHeader('X-Fallback',j.fallback?'yes':'no');x.setRequestHeader('X-GPU',j.gpu);x.setRequestHeader('X-Workers',j.workers);x.setRequestHeader('X-Score-Batch',j.score_batch);x.setRequestHeader('X-Replay-Concurrency',j.replay_concurrency);x.setRequestHeader('X-Mode',j.mode);x.setRequestHeader('X-Playback',j.playback?'yes':'no');x.setRequestHeader('X-Min-Recovery',$('min-recovery').value||'95');x.setRequestHeader('Content-Type','application/octet-stream');
  x.upload.onprogress=e=>{if(e.lengthComputable){j.progress=100*e.loaded/e.total;j.message='Uploading '+fmt(e.loaded)+' of '+fmt(e.total);render()}};
  x.onload=()=>{try{const r=JSON.parse(x.responseText);if(x.status===201)resolve(r.job);else reject(Error(r.error||'Upload failed'))}catch(e){reject(e)}};
  x.onerror=()=>reject(Error('Cannot reach local server.'));x.send(j.file);
@@ -124,6 +125,8 @@ async function poll(){
    const pref=d.settings;
    $('gpu').value=pref.gpu;
    $('workers').value=pref.workers;
+   $('score-batch').value=pref.score_batch??4;
+   $('replay-concurrency').value=pref.replay_concurrency??2;
    $('playback').checked=pref.playback;
    $('fallback').checked=pref.fallback;
    $('min-recovery').value=pref.min_recovery??95;
@@ -200,7 +203,7 @@ function render(){
  row.hidden=filter!=='all' && filter!==(j.status==='uploading'?'queued':j.status);
  const set=(sel,value)=>{const n=row.querySelector(sel);if(n.textContent!==String(value))n.textContent=value};
  set('.job-name',j.name);const badge=row.querySelector('.badge');badge.className='badge '+j.status;badge.textContent=labels[j.status]||j.status;
- set('.meta',fmt(j.bytes)+' · '+(j.mode==='deep'?'Deep repair':'Balanced')+(j.gpu==='hybrid'?' · Hybrid':j.gpu==='distributed-accurate'?' · Dual GPU accuracy':j.gpu==='distributed'?' · Dual GPU fast':'')+(j.workers?' · '+j.workers+' threads':'')+(j.report?.intel_planes && j.report?.cuda_planes?' · Intel + CUDA':j.report?.intel_planes?' · Intel OpenCL':j.report?.cuda_planes?' · CUDA scoring':j.gpu==='cpu'?' · CPU only':'')+(j.report?.encoder?' · '+encoders[j.report.encoder]:j.status==='running'&&j.encoder?' · '+encoders[j.encoder]:j.playback?' · H.264 copy':''));
+ set('.meta',fmt(j.bytes)+' · '+(j.mode==='deep'?'Deep repair':'Balanced')+(j.gpu==='hybrid'?' · Hybrid':j.gpu==='distributed-accurate'?' · Dual GPU accuracy':j.gpu==='distributed'?' · Dual GPU fast':'')+(j.workers?' · '+j.workers+' threads':'')+(j.gpu?.startsWith('distributed')?' · batch '+j.score_batch+' · '+j.replay_concurrency+' replays':'')+(j.report?.intel_planes && j.report?.cuda_planes?' · Intel + CUDA':j.report?.intel_planes?' · Intel OpenCL':j.report?.cuda_planes?' · CUDA scoring':j.gpu==='cpu'?' · CPU only':'')+(j.report?.encoder?' · '+encoders[j.report.encoder]:j.status==='running'&&j.encoder?' · '+encoders[j.encoder]:j.playback?' · H.264 copy':''));
  row.querySelector('.fill').style.width=Math.min(100,Math.max(0,j.progress||0))+'%';set('.percentage',Math.round(j.progress||0)+'%');
  set('.job-message',(j.attempts?.length?j.attempts.join(' → ')+' · ':'')+j.stage+' · '+(j.message||''));
  const signature=JSON.stringify(j.outputs||[]);const dl=row.querySelector('.downloads');

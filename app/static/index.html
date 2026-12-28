@@ -43,8 +43,11 @@
       <div class="controls">
         <label>Acceleration<select id="gpu"><option value="hybrid">Hybrid · automatic</option><option value="distributed-accurate" disabled>Dual GPU · Accuracy</option><option value="distributed" disabled>Dual GPU · Fast</option><option value="auto">Auto · GPU + CPU</option><option value="cpu">CPU only</option></select></label>
         <label>CPU threads<select id="workers"><option value="">Default</option></select></label>
+        <label>Candidate batch<select id="score-batch"><option value="1">1 · Lowest memory</option><option value="2">2</option><option value="4" selected>4 · Balanced</option><option value="8">8</option><option value="12">12</option><option value="20">20 · Highest throughput</option></select></label>
+        <label>Reference replays at once<select id="replay-concurrency"><option value="1">1 · Lowest memory</option><option value="2" selected>2 · Balanced</option><option value="3">3</option><option value="4">4 · Highest throughput</option></select></label>
         <label>Go-enough recovery %<input id="min-recovery" type="number" min="0" max="100" step="0.1" value="95" inputmode="decimal"></label>
       </div>
+      <p class="helper">Candidate batch applies to distributed scoring; replay count applies to deep repair. Larger values can improve throughput but use more RAM. Lower them if a repair runs out of memory.</p>
       <p class="helper" id="routing" aria-live="polite"></p>
       <div class="separator"></div>
       <label class="toggle-row"><span><strong>H.264 playback copy</strong><small>Quick Sync or NVENC with CPU fallback</small></span><input type="checkbox" id="playback" checked><span class="switch" aria-hidden="true"></span></label>

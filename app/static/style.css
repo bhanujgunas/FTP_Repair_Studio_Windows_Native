@@ -8,7 +8,8 @@
 :root{--radius:18px;--shadow:0 6px 24px #0e254009}
 main{padding-top:30px}
 .intro{margin-bottom:18px}
-.machine,.controls{display:flex;align-items:center;gap:12px}
+.machine{display:flex;align-items:center;gap:12px}
+.controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;gap:12px}
 .machine{font-size:13px;margin-bottom:18px;flex-wrap:wrap}
 .machine strong{margin-right:auto}
 .machine svg{color:var(--blue)}
@@ -16,7 +17,6 @@ main{padding-top:30px}
 .machine [data-ready=true]{background:#d7f7ed;color:#096455}
 .controls{margin-top:14px}
 .controls label{font-size:12px;font-weight:600;flex:1}
-.controls label:first-child{flex:1.4}
 select{display:block;width:100%;margin-top:5px;border:1px solid var(--border);border-radius:9px;padding:9px 4px;font:inherit;background:var(--surface);color:var(--text)}
 .dropzone{isolation:isolate;position:relative;overflow:hidden;border:none;color:white;background:radial-gradient(ellipse at 50% 20%,#22497b,transparent 70%),linear-gradient(125deg,#0a1931,#112948)}
 .dropzone:before{content:'';position:absolute;inset:12px;border:1px dashed #93cafa73;border-radius:12px;z-index:-1}

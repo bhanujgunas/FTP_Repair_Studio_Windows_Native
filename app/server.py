@@ -108,7 +108,9 @@ def print_progress(j,changes):
     j["_console"]=(stage,now,started)
     prefix=f"{j['name']} [{j['id'][:6]}]"
     if status=="queued":
-        console(f"{prefix} | {stage} | {j['mode']} | {j.get('current_backend') or j.get('gpu','auto')} | {j.get('workers',WORKERS)} threads")
+        tuning=(f" | batch {j.get('score_batch',4)} | {j.get('replay_concurrency',2)} reference replays"
+                if j.get("gpu","").startswith("distributed") else "")
+        console(f"{prefix} | {stage} | {j['mode']} | {j.get('current_backend') or j.get('gpu','auto')} | {j.get('workers',WORKERS)} threads"+tuning)
         return
     elapsed=int(now-started)
     duration=f"{elapsed//60:02d}:{elapsed%60:02d}"
@@ -145,11 +147,11 @@ def discover_outputs(j):
         p=jobdir(j)/"output"/item
         if p.is_file():outputs.append({"kind":item,"label":label,"name":name,"bytes":p.stat().st_size,"url":f"/api/jobs/{j['id']}/download/{item}"})
     return outputs
-def popen_engine(cmd,gpu,accuracy,min_recovery=95,full_check=False):
+def popen_engine(cmd,gpu,accuracy,min_recovery=95,full_check=False,score_batch=4,replay_concurrency=2,resume_checkpoint=False):
     options={"creationflags":subprocess.CREATE_NEW_PROCESS_GROUP} if os.name=="nt" else {"start_new_session":True}
     return subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
                             text=True,encoding="utf-8",errors="replace",bufsize=1,
-                            env={**os.environ,"REPAIR_ACCURACY":str(int(accuracy)),"REPAIR_GPU":gpu,"REPAIR_MIN_RECOVERY":str(min_recovery),"REPAIR_FULL_CHECK":"1" if full_check else "","REPAIR_REFERENCE_WINDOW":"0" if full_check else os.environ.get("REPAIR_REFERENCE_WINDOW","24"),"PYTHONUTF8":"1"},**options)
+                            env={**os.environ,"REPAIR_ACCURACY":str(int(accuracy)),"REPAIR_GPU":gpu,"REPAIR_MIN_RECOVERY":str(min_recovery),"REPAIR_SCORE_BATCH":str(score_batch),"REPAIR_REPLAY_CONCURRENCY":str(replay_concurrency),"REPAIR_FULL_CHECK":"1" if full_check else "","REPAIR_RESUME_CHECKPOINT":"1" if resume_checkpoint else "","REPAIR_REFERENCE_WINDOW":"0" if full_check else os.environ.get("REPAIR_REFERENCE_WINDOW","24"),"PYTHONUTF8":"1"},**options)
 def checkpoint_hint(j):
     out=jobdir(j)/"output"
     if not out.is_dir():return ""
@@ -199,6 +201,10 @@ def enqueue(headers,jid,folder,name,length,mode,dates,native=False,input_key=Non
     j["workers"]=int(workers) if workers in map(str,range(1,13)) else WORKERS
     gpu=headers.get("X-GPU","auto")
     j["gpu"]=gpu if gpu in ("hybrid","cpu","auto","distributed","distributed-accurate") else "auto"
+    try:j["score_batch"]=max(1,min(24,int(headers.get("X-Score-Batch","4"))))
+    except (TypeError,ValueError):j["score_batch"]=4
+    try:j["replay_concurrency"]=max(1,min(4,int(headers.get("X-Replay-Concurrency","2"))))
+    except (TypeError,ValueError):j["replay_concurrency"]=2
     try:j["min_recovery"]=max(0,min(100,float(headers.get("X-Min-Recovery","95"))))
     except ValueError:j["min_recovery"]=95.0
     j.update(dates=dates,native=native,input_key=input_key,fallback=headers.get("X-Fallback")!="no")
@@ -302,8 +308,14 @@ def preferences(h):
     if not 1<=workers<=12:raise ValueError("Invalid worker count")
     try:min_recovery=max(0,min(100,float(h.get("X-Min-Recovery","95"))))
     except ValueError:raise ValueError("Recovery threshold must be between 0 and 100")
+    try:score_batch=int(h.get("X-Score-Batch","4"))
+    except (ValueError,TypeError):raise ValueError("Candidate batch must be between 1 and 24")
+    if not 1<=score_batch<=24:raise ValueError("Candidate batch must be between 1 and 24")
+    try:replay_concurrency=int(h.get("X-Replay-Concurrency","2"))
+    except (ValueError,TypeError):raise ValueError("Reference replay concurrency must be between 1 and 4")
+    if not 1<=replay_concurrency<=4:raise ValueError("Reference replay concurrency must be between 1 and 4")
     return dict(gpu=gpu,mode="deep" if gpu.startswith("distributed") or h.get("X-Mode","deep")=="deep" else "balanced",
-                playback=h.get("X-Playback")!="no",fallback=h.get("X-Fallback")!="no",workers=workers,min_recovery=min_recovery)
+                playback=h.get("X-Playback")!="no",fallback=h.get("X-Fallback")!="no",workers=workers,min_recovery=min_recovery,score_batch=score_batch,replay_concurrency=replay_concurrency)
 
 def scan_input(directory):
     global SCANNING
@@ -388,7 +400,7 @@ def worker():
             out=jobdir(j)/"output";out.mkdir(exist_ok=True)
             cmd=[sys.executable,"-u",str(ROOT/"engine.py"),str(jobdir(j)/"input"/j["name"]),str(out),"--mode",j["mode"],"--workers",str(j.get("workers",WORKERS))]
             if not j["playback"]:cmd.append("--no-playback")
-            p=popen_engine(cmd,backend,j["gpu"]=="distributed-accurate",j.get("min_recovery",95),j.get("full_check",False))
+            p=popen_engine(cmd,backend,j["gpu"]=="distributed-accurate",j.get("min_recovery",95),j.get("full_check",False),j.get("score_batch",4),j.get("replay_concurrency",2),bool(j.get("restarts",0)))
             with LOCK:
                 j["process"]=p
                 if j.get("cancel_requested") or j.get("pause_requested"):stop_process(p)
@@ -424,9 +436,14 @@ def worker():
                     update(j,status="paused",stage="Paused",message="Continue to replay saved frame decisions.")
                 elif j.get("cancel_requested"):
                     update(j,status="cancelled",stage="Cancelled",message="Repair cancelled. Original upload is retained.")
-                elif rc in (71,3221226505,3221225477) and j.get("restarts",0)<2:
-                    update(j,status="queued",stage="Restarting",restarts=j.get("restarts",0)+1,
-                           message="Restarting the native decoder from saved frame decisions")
+                elif rc in (71,-6,-9,-11,3221226505,3221225477) and j.get("restarts",0)<2:
+                    old=(j.get("workers",WORKERS),j.get("score_batch",4),j.get("replay_concurrency",2))
+                    workers=max(1,(old[0]+1)//2)
+                    score_batch=max(1,old[1]//2)
+                    replay_concurrency=max(1,old[2]-1)
+                    update(j,status="queued",stage="Restarting with lower memory use",restarts=j.get("restarts",0)+1,
+                           workers=workers,score_batch=score_batch,replay_concurrency=replay_concurrency,
+                           message=f"Native memory allocation failed; resuming saved decisions with {workers} threads, batch {score_batch}, and {replay_concurrency} replay(s)")
                     TASKS.put(jid)
                 elif success and not report.get("recovery_acceptable",True) and not j.get("full_check"):
                     j["full_check"]=True
@@ -668,6 +685,7 @@ def main():
     try:
         saved=json.loads((DATA/"settings.json").read_text(encoding="utf8"))
         SETTINGS=preferences({"X-GPU":saved["gpu"],"X-Mode":saved["mode"],"X-Workers":saved["workers"],
+            "X-Score-Batch":saved.get("score_batch",4),"X-Replay-Concurrency":saved.get("replay_concurrency",2),
             "X-Playback":"yes" if saved["playback"] else "no","X-Fallback":"yes" if saved["fallback"] else "no"})
     except (OSError,ValueError,KeyError,TypeError):pass
     threading.Thread(target=probe_gpu,daemon=True).start()
