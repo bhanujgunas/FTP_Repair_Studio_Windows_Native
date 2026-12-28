@@ -15,7 +15,9 @@ from heapq import nsmallest
 from dataclasses import dataclass
 import numpy as np
 import threading
-replay_slots=threading.BoundedSemaphore(4)
+try:replay_limit=max(1,min(4,int(os.environ.get("REPAIR_REPLAY_CONCURRENCY","4"))))
+except ValueError:replay_limit=4
+replay_slots=threading.BoundedSemaphore(replay_limit)
 active_decodes={}
 def watch_decoder():
     while True:
@@ -938,14 +940,16 @@ def repair(input_path,outdir,mode="balanced",make_playback=True,workers=4):
                 except (TypeError,ValueError):continue
             return highest,count,path.stat().st_mtime_ns
         except OSError:return -1,0,0
-    if checkpoint_candidates and not os.environ.get("REPAIR_FULL_CHECK"):
+    resume_checkpoint=(not os.environ.get("REPAIR_NO_RESUME") and
+                       (not os.environ.get("REPAIR_FULL_CHECK") or os.environ.get("REPAIR_RESUME_CHECKPOINT")))
+    if checkpoint_candidates and resume_checkpoint:
         source=max(checkpoint_candidates,key=checkpoint_rank)
         active=outdir/source.name
         if source.resolve()!=active.resolve():
             shutil.copy2(source,active)
         checkpoint=active
     saved={}
-    if checkpoint.exists() and not os.environ.get("REPAIR_FULL_CHECK"):
+    if checkpoint.exists() and resume_checkpoint:
         for line in checkpoint.read_bytes().splitlines():
             try:
                 item=json.loads(line)

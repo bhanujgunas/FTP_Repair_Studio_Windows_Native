@@ -113,10 +113,12 @@ def run_one(label: str, backend: str, description: str, source: Path,
     out.mkdir(parents=True, exist_ok=True)
     log_path = out / "run.log"
     env = os.environ.copy()
+    distributed = backend.startswith("distributed")
     env.update({"REPAIR_GPU": backend,
                 "REPAIR_ACCURACY": "1" if backend == "distributed-accurate" else "0",
-                "REPAIR_MIN_RECOVERY": "95", "REPAIR_FULL_CHECK": "1",
-                "REPAIR_SCORE_BATCH": os.environ.get("REPAIR_SCORE_BATCH", "20"),
+                "REPAIR_MIN_RECOVERY": "95", "REPAIR_FULL_CHECK": "1", "REPAIR_NO_RESUME": "1",
+                "REPAIR_SCORE_BATCH": os.environ.get("REPAIR_SCORE_BATCH", "4" if distributed else "20"),
+                "REPAIR_REPLAY_CONCURRENCY": os.environ.get("REPAIR_REPLAY_CONCURRENCY", "2" if distributed else "4"),
                 "OPENBLAS_NUM_THREADS": os.environ.get("OPENBLAS_NUM_THREADS", "1"),
                 "OMP_NUM_THREADS": os.environ.get("OMP_NUM_THREADS", "1"),
                 "PYTHONUTF8": "1"})
@@ -130,9 +132,9 @@ def run_one(label: str, backend: str, description: str, source: Path,
     print(f"\n[{label}] starting · backend={backend} · {threads} threads", flush=True)
     started = time.perf_counter()
 
-    def execute(run_env: dict, destination: Path) -> int:
+    def execute(run_env: dict, destination: Path, run_command: list[str]) -> int:
         with destination.open("w", encoding="utf-8", errors="replace") as log:
-            process = subprocess.Popen(command, cwd=ROOT, env=run_env, stdout=subprocess.PIPE,
+            process = subprocess.Popen(run_command, cwd=ROOT, env=run_env, stdout=subprocess.PIPE,
                                        stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                                        errors="replace", bufsize=1)
             assert process.stdout is not None
@@ -148,7 +150,7 @@ def run_one(label: str, backend: str, description: str, source: Path,
                         pass
             return process.wait()
 
-    first_code = execute(env, log_path)
+    first_code = execute(env, log_path, command)
     attempts = ["clean checkpoint, fresh run"]
     code = first_code
     fatal_exit_codes = {-6, -9, -11, 0xC0000005, 0xC0000017, 0xC0000409}
@@ -156,12 +158,19 @@ def run_one(label: str, backend: str, description: str, source: Path,
         # Native allocators can abort without a Python traceback. Reuse the
         # completed per-frame decisions and cap BLAS helper threads on retry.
         retry_env = env.copy()
-        retry_env.pop("REPAIR_FULL_CHECK", None)
+        retry_env.pop("REPAIR_NO_RESUME", None)
+        retry_env["REPAIR_RESUME_CHECKPOINT"] = "1"
         retry_env["OPENBLAS_NUM_THREADS"] = "1"
         retry_env["OMP_NUM_THREADS"] = "1"
-        print(f"[{label}] process exited {code}; retrying from saved frame decisions", flush=True)
-        attempts.append("checkpoint resume after exit " + str(code))
-        code = execute(retry_env, out / "retry.log")
+        retry_env["REPAIR_SCORE_BATCH"] = "1"
+        retry_env["REPAIR_REPLAY_CONCURRENCY"] = "1"
+        retry_command = command.copy()
+        worker_arg = retry_command.index("--workers") + 1
+        retry_workers = min(4, threads)
+        retry_command[worker_arg] = str(retry_workers)
+        print(f"[{label}] process exited {code}; retrying checkpoint with {retry_workers} decoder workers and batch 1", flush=True)
+        attempts.append(f"checkpoint resume after exit {code}; {retry_workers} decoder workers, batch 1")
+        code = execute(retry_env, out / "retry.log", retry_command)
     elapsed = time.perf_counter() - started
     report_path = out / "report.json"
     report = {}
@@ -178,6 +187,8 @@ def run_one(label: str, backend: str, description: str, source: Path,
         "mode": label, "backend": backend, "description": description,
         "status": report.get("status", "failed" if code else "unknown"),
         "exit_code": code, "attempts": attempts, "seconds": round(elapsed, 2),
+        "requested_workers": threads,
+        "effective_workers": retry_workers if first_code in fatal_exit_codes else threads,
         "recovery_percent": report.get("recovery_percent"),
         "decoded_frames": report.get("decoded_frames"),
         "expected_frames": report.get("expected_frames"),
@@ -209,7 +220,7 @@ def save_reports(folder: Path, results: list[dict], meta: dict) -> None:
                "tpu": {"status": "unavailable", "reason": "Repair engine has no TPU backend; this host's TPU runtime cannot be used by its candidate decoder/scorer."}}
     (folder / "comparison.json").write_text(json.dumps(payload, indent=2), encoding="utf-8")
     columns = ["mode", "backend", "status", "seconds", "seconds_vs_cpu", "speedup_vs_cpu_percent",
-               "recovery_percent", "decoded_frames", "expected_frames", "candidates", "intel_planes",
+               "requested_workers", "effective_workers", "recovery_percent", "decoded_frames", "expected_frames", "candidates", "intel_planes",
                "cuda_planes", "output_sha256", "matches_cpu_output", "retry_note"]
     with (folder / "comparison.csv").open("w", newline="", encoding="utf-8-sig") as f:
         writer = csv.DictWriter(f, fieldnames=columns, extrasaction="ignore")
@@ -226,13 +237,14 @@ def save_reports(folder: Path, results: list[dict], meta: dict) -> None:
     lines = ["# Accelerator comparison", "", f"Platform: {meta['platform']}",
              f"Python: {meta['python']}; threads: {meta['threads']}",
              f"Same input SHA-256: `{payload['same_input_sha256']}`", "",
-             "| Mode | Status | Time (s) | Δ vs CPU (s) | Speedup vs CPU | Recovery | Frames | Candidates | Output SHA-256 | Matches CPU output | Retry note |",
-             "|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|"]
+             "| Mode | Status | Time (s) | Δ vs CPU (s) | Speedup vs CPU | Workers requested/effective | Recovery | Frames | Candidates | Output SHA-256 | Matches CPU output | Retry note |",
+             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---|"]
     for r in results:
         frames = f"{r.get('decoded_frames', '')}/{r.get('expected_frames', '')}"
         speed = f"{r['speedup_vs_cpu_percent']}%" if r.get("speedup_vs_cpu_percent") is not None else "n/a"
         recovery = f"{r['recovery_percent']}%" if r.get("recovery_percent") is not None else "n/a"
-        lines.append(f"| {r['mode']} | {r['status']} | {r.get('seconds') if r.get('seconds') is not None else 'n/a'} | {r.get('seconds_vs_cpu') if r.get('seconds_vs_cpu') is not None else 'n/a'} | {speed} | {recovery} | {frames} | {r.get('candidates', '')} | `{r.get('output_sha256') or 'n/a'}` | {r.get('matches_cpu_output', False)} | {r.get('retry_note', '')} |")
+        workers = f"{r.get('requested_workers', 'n/a')}/{r.get('effective_workers', 'n/a')}"
+        lines.append(f"| {r['mode']} | {r['status']} | {r.get('seconds') if r.get('seconds') is not None else 'n/a'} | {r.get('seconds_vs_cpu') if r.get('seconds_vs_cpu') is not None else 'n/a'} | {speed} | {workers} | {recovery} | {frames} | {r.get('candidates', '')} | `{r.get('output_sha256') or 'n/a'}` | {r.get('matches_cpu_output', False)} | {r.get('retry_note', '')} |")
     lines += ["", "TPU: unavailable; this engine has no TPU backend.",
               "", "Recovery percentage means decoded-frame coverage, not byte-level or visual recovery accuracy."]
     (folder / "comparison.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -309,6 +321,7 @@ def main() -> int:
                     "status": "unavailable", "exit_code": None, "seconds": None,
                     "recovery_percent": None, "decoded_frames": None, "expected_frames": None,
                     "candidates": None, "cuda_planes": None, "intel_planes": None,
+                    "requested_workers": args.threads, "effective_workers": None,
                     "scoring_errors": {}, "input_sha256": input_hash, "output_sha256": "",
                     "output_matches_input": False, "output": "", "report": "", "log": ""})
     if digest(source) != input_hash:

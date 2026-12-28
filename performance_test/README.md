@@ -4,6 +4,8 @@ This folder compares the repair engine on one damaged MP4 using CPU-only, NVIDIA
 
 `benchmark.py` is the only runner. It invokes the repository's existing `app/engine.py`, uses deep repair and 10 worker threads by default, disables playback re-encoding, forces a fresh full run instead of reusing a previous checkpoint, and writes a timestamped folder with each recovered file, engine JSON report, complete run log, and summary in Markdown, HTML, CSV, and JSON.
 
+The distributed accuracy mode uses a smaller candidate batch and two concurrent reference replays to reduce native decoder memory pressure. If a native process still aborts, the runner resumes saved frame decisions with batch size 1, one reference replay at a time, and at most four decoder workers. The requested and effective worker counts are recorded in the report.
+
 The included `sample_corrupted.mp4` is a copy of a locally queued damaged sample. Its SHA-256 is recorded in generated reports. It is included for local tests; do not publish it if you do not have rights to redistribute its contents.
 
 ## Windows setup
