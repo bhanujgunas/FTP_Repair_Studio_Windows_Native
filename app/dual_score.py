@@ -7,6 +7,7 @@ import numpy as np
 import cuda_score
 
 P, I, S, ref = c.c_void_p, c.c_int, c.c_size_t, c.byref
+MAX_SCORE_INPUT_BYTES=64*1024*1024
 
 # Both backends reduce the same integer row statistics.
 SOURCE = (cuda_score.SOURCE
@@ -52,12 +53,12 @@ class Intel:
         prog=create(d.clCreateProgramWithSource,ctx,1,ref(c.c_char_p(SOURCE)),None)
         check(d.clBuildProgram(prog,1,ref(dev),None,None,None))
         self.kernel=create(d.clCreateKernel,prog,b"metrics")
-        self.src=create(d.clCreateBuffer,ctx,c.c_ulonglong(4),S(4194304),None)
+        self.src=create(d.clCreateBuffer,ctx,c.c_ulonglong(4),S(MAX_SCORE_INPUT_BYTES),None)
         self.dst=create(d.clCreateBuffer,ctx,c.c_ulonglong(2),S(1048576),None)
 
     def run_batch(self,x):
         n,h,w=x.shape
-        if x.dtype!=np.uint8 or x.size>4194304 or n*h>65536 or min(h,w)<2:
+        if x.dtype!=np.uint8 or x.nbytes>MAX_SCORE_INPUT_BYTES or n*h>65536 or min(h,w)<2:
             raise ValueError("Unsupported scoring batch")
         d=self.driver
         x=np.ascontiguousarray(x)
@@ -102,7 +103,7 @@ class Distributor:
         results=[[] for _ in frames]
         for planes in zip(*frames):
             h,w=planes[0].shape
-            limit=min(4194304//(h*w),65536//h)
+            limit=min(MAX_SCORE_INPUT_BYTES//(h*w),65536//h)
             if not limit or min(h,w)<2:return [None]*len(frames)
             for i in range(0,len(frames),limit):
                 x=np.stack(planes[i:i+limit])

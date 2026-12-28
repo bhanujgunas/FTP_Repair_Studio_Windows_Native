@@ -6,6 +6,8 @@ from pathlib import Path
 import threading
 import numpy as np
 
+MAX_SCORE_INPUT_BYTES=64*1024*1024
+
 SOURCE = b"""
 extern "C" __global__ void metrics(const unsigned char *x, int w, int h, int *out) {
     __shared__ int a[4][128];
@@ -66,12 +68,12 @@ class Scorer:
         self.kernel=P()
         check(d.cuModuleGetFunction(ref(self.kernel),self.module,b"metrics"))
         self.src,self.dst=P(),P()
-        check(d.cuMemAlloc_v2(ref(self.src),c.c_size_t(4194304)))
+        check(d.cuMemAlloc_v2(ref(self.src),c.c_size_t(MAX_SCORE_INPUT_BYTES)))
         check(d.cuMemAlloc_v2(ref(self.dst),c.c_size_t(1048576)))
 
     def run_batch(self,x):
         n,h,w=x.shape
-        if x.dtype!=np.uint8 or x.size>4194304 or n*h>65536 or min(h,w)<2:
+        if x.dtype!=np.uint8 or x.nbytes>MAX_SCORE_INPUT_BYTES or n*h>65536 or min(h,w)<2:
             raise ValueError("Unsupported scoring batch")
         x=np.ascontiguousarray(x)
         out=np.empty((n,h,4),np.int32)
@@ -86,7 +88,7 @@ class Scorer:
 
     def run(self,x):
         h,w=x.shape
-        if x.dtype!=np.uint8 or x.size>4194304 or h>4096 or min(h,w)<2:
+        if x.dtype!=np.uint8 or x.nbytes>MAX_SCORE_INPUT_BYTES or h>4096 or min(h,w)<2:
             return None
         a,b,e,z=self.run_batch(x[None])[0].sum(axis=0)
         rough=np.float32(a/(h*(w-1)))+np.float32(b/(w*(h-1)))
